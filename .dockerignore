@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+scripts/asm_output/
+.build/
+
+# Virtual environments and package caches
+.venv/
+.venv-docker/
+.uv-cache-docker/
+
+# Tool and editor caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.DS_Store
+
+# Git metadata is not needed in image builds
+.git/
+.gitignore

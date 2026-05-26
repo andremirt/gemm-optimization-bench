@@ -1,0 +1,56 @@
+replicaCount: 1
+
+deploymentStrategy:
+  type: Recreate
+
+image:
+  repository: optimization-bench
+  tag: ubuntu
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+service:
+  type: ClusterIP
+  port: 2718
+
+marimo:
+  host: "0.0.0.0"
+  port: "2718"
+
+app:
+  dir: "/app"
+  notebookPath: "/app/optimization-bench.py"
+
+profiling:
+  enabled: false
+  addCapabilities:
+    - PERFMON
+    - SYS_PTRACE
+  seccompProfile: Unconfined
+
+resources:
+  requests:
+    cpu: "4"
+    memory: "2Gi"
+    nvidia.com/gpu: 0
+  limits:
+    cpu: "4"
+    memory: "2Gi"
+    nvidia.com/gpu: 0
+
+nodeSelector: {}
+
+tolerations: []
+
+affinity: {}
+
+workspace:
+  enabled: false
+  mountPath: /work
+  size: 20Gi
+  storageClassName: ""
+  accessModes:
+    - ReadWriteOnce
+
+extraEnv: []

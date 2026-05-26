@@ -1,0 +1,18 @@
+{{- if .Values.workspace.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "optimization-bench.fullname" . }}-workspace
+  labels:
+    app.kubernetes.io/name: {{ include "optimization-bench.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  accessModes:
+{{ toYaml .Values.workspace.accessModes | indent 4 }}
+  resources:
+    requests:
+      storage: {{ .Values.workspace.size | quote }}
+  {{- if .Values.workspace.storageClassName }}
+  storageClassName: {{ .Values.workspace.storageClassName | quote }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,1 @@
+"""Multiply method implementations."""
