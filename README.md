@@ -230,7 +230,7 @@ And deploy with:
 ```bash
 helm --kubeconfig ~/kube.conf upgrade --install optimization-bench ./charts/optimization-bench \
   --namespace optimization-bench \
-  --set image.repository=ghcr.io/<owner>/<repo> \
+  --set image.repository=ghcr.io/<owner>/optimization-bench \
   --set image.tag=ubuntu \
   --set image.pullPolicy=Always \
   --set imagePullSecrets[0].name=ghcr-optimization-bench

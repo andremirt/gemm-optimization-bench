@@ -659,6 +659,7 @@ def _write_assembly_report_summary(vector_report_record: dict[str, object]) -> N
     library_path = str(vector_report_record.get("library_path", ""))
     if not library_path:
         return
+    ASM_REPORT_ROOT.mkdir(parents=True, exist_ok=True)
     asm_records = inspect_fortran_assembly_records(
         [vector_report_record],
         library_path=library_path,
