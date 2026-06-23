@@ -56,12 +56,14 @@ from src.benchmark.metrics import (
     compute_selected_cpu_util_percent,
 )
 from src.calibration.memory import calibrate_memory_bandwidth
-from src.methods.fortran_composer import clean_stale_fortran_builds
+from src.methods.native_cleanup import clean_stale_native_builds
 from src.methods.registry import get_method
 from src.monitors.perf import (
     read_perf_status,
+    start_cpu_core_perf_stat_for_pid,
     start_memory_bandwidth_perf_stat,
     start_perf_stat_for_pid,
+    stop_cpu_core_perf_stat,
     stop_memory_bandwidth_perf_stat,
     stop_perf_stat,
 )
@@ -272,8 +274,15 @@ def _empty_perf_status() -> dict[str, object]:
 def _empty_perf_counters() -> dict[str, object]:
     return {
         "perf_counter_status": None,
+        "cpu_core_perf_counter_status": None,
         "cycles": None,
         "instructions": None,
+        "uops_executed": None,
+        "uops_issued": None,
+        "resource_stalls_scoreboard": None,
+        "resource_stalls_store_buffer": None,
+        "stall_cycles_l1d_miss": None,
+        "stall_cycles_l2_miss": None,
         "cache_references": None,
         "cache_misses": None,
         "l1d_loads": None,
@@ -333,12 +342,14 @@ def _run_method_with_monitoring(
 
     prime_process_cpu_percent(process)
     perf_process = None
+    cpu_core_perf_process = None
     memory_bandwidth_process = None
     if diagnostic_monitoring:
         perf_status = read_perf_status()
         actual_cpu_affinity = read_process_cpu_affinity(process)
         if perf_status["perf_stat_works"]:
             perf_process = start_perf_stat_for_pid(os.getpid())
+            cpu_core_perf_process = start_cpu_core_perf_stat_for_pid(os.getpid())
             memory_bandwidth_process = start_memory_bandwidth_perf_stat()
 
     start_cpu_times = read_process_cpu_times(process)
@@ -390,6 +401,8 @@ def _run_method_with_monitoring(
 
     if diagnostic_monitoring and perf_process is not None:
         perf_counters = stop_perf_stat(perf_process)
+    if diagnostic_monitoring and cpu_core_perf_process is not None:
+        perf_counters.update(stop_cpu_core_perf_stat(cpu_core_perf_process))
     if diagnostic_monitoring and memory_bandwidth_process is not None:
         memory_bandwidth_counters = stop_memory_bandwidth_perf_stat(
             memory_bandwidth_process
@@ -590,6 +603,38 @@ def _perf_counter_metrics(
         perf_counters["instructions"],
         flop_count,
     )
+    uops_executed_per_cycle = compute_ratio(
+        perf_counters["uops_executed"],
+        perf_counters["cycles"],
+    )
+    uops_issued_per_cycle = compute_ratio(
+        perf_counters["uops_issued"],
+        perf_counters["cycles"],
+    )
+    uops_executed_per_flop = compute_ratio(
+        perf_counters["uops_executed"],
+        flop_count,
+    )
+    uops_issued_per_flop = compute_ratio(
+        perf_counters["uops_issued"],
+        flop_count,
+    )
+    scoreboard_stalls_per_cycle = compute_ratio(
+        perf_counters["resource_stalls_scoreboard"],
+        perf_counters["cycles"],
+    )
+    store_buffer_stalls_per_cycle = compute_ratio(
+        perf_counters["resource_stalls_store_buffer"],
+        perf_counters["cycles"],
+    )
+    l1d_miss_stall_cycles_per_cycle = compute_ratio(
+        perf_counters["stall_cycles_l1d_miss"],
+        perf_counters["cycles"],
+    )
+    l2_miss_stall_cycles_per_cycle = compute_ratio(
+        perf_counters["stall_cycles_l2_miss"],
+        perf_counters["cycles"],
+    )
     cache_miss_rate = compute_ratio(
         perf_counters["cache_misses"],
         perf_counters["cache_references"],
@@ -621,8 +666,21 @@ def _perf_counter_metrics(
     )
     return {
         "perf_counter_status": perf_counters["perf_counter_status"],
+        "cpu_core_perf_counter_status": perf_counters[
+            "cpu_core_perf_counter_status"
+        ],
         "cycles": perf_counters["cycles"],
         "instructions": perf_counters["instructions"],
+        "uops_executed": perf_counters["uops_executed"],
+        "uops_issued": perf_counters["uops_issued"],
+        "resource_stalls_scoreboard": perf_counters[
+            "resource_stalls_scoreboard"
+        ],
+        "resource_stalls_store_buffer": perf_counters[
+            "resource_stalls_store_buffer"
+        ],
+        "stall_cycles_l1d_miss": perf_counters["stall_cycles_l1d_miss"],
+        "stall_cycles_l2_miss": perf_counters["stall_cycles_l2_miss"],
         "cache_references": perf_counters["cache_references"],
         "cache_misses": perf_counters["cache_misses"],
         "l1d_loads": perf_counters["l1d_loads"],
@@ -635,6 +693,14 @@ def _perf_counter_metrics(
         "cycles_per_flop": cycles_per_flop,
         "flops_per_cycle": flops_per_cycle,
         "instructions_per_flop": instructions_per_flop,
+        "uops_executed_per_cycle": uops_executed_per_cycle,
+        "uops_issued_per_cycle": uops_issued_per_cycle,
+        "uops_executed_per_flop": uops_executed_per_flop,
+        "uops_issued_per_flop": uops_issued_per_flop,
+        "scoreboard_stalls_per_cycle": scoreboard_stalls_per_cycle,
+        "store_buffer_stalls_per_cycle": store_buffer_stalls_per_cycle,
+        "l1d_miss_stall_cycles_per_cycle": l1d_miss_stall_cycles_per_cycle,
+        "l2_miss_stall_cycles_per_cycle": l2_miss_stall_cycles_per_cycle,
         "cache_miss_rate": cache_miss_rate,
         "l1d_miss_rate": l1d_miss_rate,
         "llc_miss_rate": llc_miss_rate,
@@ -874,8 +940,8 @@ def _method_worker(method_name: str, job, run_dir_text: str, events) -> None:
 
         events.put(method_preparing_event(method_name))
         warmup_m, warmup_k, warmup_n = _warmup_shapes(job, a, b)
-        warmup_a = a[:warmup_m, :warmup_k]
-        warmup_b = b[:warmup_k, :warmup_n]
+        warmup_a = np.ascontiguousarray(a[:warmup_m, :warmup_k])
+        warmup_b = np.ascontiguousarray(b[:warmup_k, :warmup_n])
         warmup_c = np.zeros((warmup_m, warmup_n), dtype=np.dtype(job.dtype_name))
         prepare_a, prepare_b, prepare_c = (
             (warmup_a, warmup_b, warmup_c)
@@ -980,8 +1046,21 @@ def _method_worker(method_name: str, job, run_dir_text: str, events) -> None:
                     perf_stat_works=profile["perf_stat_works"],
                     perf_status=profile["perf_status"],
                     perf_counter_status=profile["perf_counter_status"],
+                    cpu_core_perf_counter_status=profile[
+                        "cpu_core_perf_counter_status"
+                    ],
                     cycles=profile["cycles"],
                     instructions=profile["instructions"],
+                    uops_executed=profile["uops_executed"],
+                    uops_issued=profile["uops_issued"],
+                    resource_stalls_scoreboard=profile[
+                        "resource_stalls_scoreboard"
+                    ],
+                    resource_stalls_store_buffer=profile[
+                        "resource_stalls_store_buffer"
+                    ],
+                    stall_cycles_l1d_miss=profile["stall_cycles_l1d_miss"],
+                    stall_cycles_l2_miss=profile["stall_cycles_l2_miss"],
                     cache_references=profile["cache_references"],
                     cache_misses=profile["cache_misses"],
                     l1d_loads=profile["l1d_loads"],
@@ -994,6 +1073,24 @@ def _method_worker(method_name: str, job, run_dir_text: str, events) -> None:
                     cycles_per_flop=profile["cycles_per_flop"],
                     flops_per_cycle=profile["flops_per_cycle"],
                     instructions_per_flop=profile["instructions_per_flop"],
+                    uops_executed_per_cycle=profile[
+                        "uops_executed_per_cycle"
+                    ],
+                    uops_issued_per_cycle=profile["uops_issued_per_cycle"],
+                    uops_executed_per_flop=profile["uops_executed_per_flop"],
+                    uops_issued_per_flop=profile["uops_issued_per_flop"],
+                    scoreboard_stalls_per_cycle=profile[
+                        "scoreboard_stalls_per_cycle"
+                    ],
+                    store_buffer_stalls_per_cycle=profile[
+                        "store_buffer_stalls_per_cycle"
+                    ],
+                    l1d_miss_stall_cycles_per_cycle=profile[
+                        "l1d_miss_stall_cycles_per_cycle"
+                    ],
+                    l2_miss_stall_cycles_per_cycle=profile[
+                        "l2_miss_stall_cycles_per_cycle"
+                    ],
                     cache_miss_rate=profile["cache_miss_rate"],
                     l1d_miss_rate=profile["l1d_miss_rate"],
                     llc_miss_rate=profile["llc_miss_rate"],
@@ -1043,7 +1140,7 @@ def benchmark_worker(job, events) -> None:
 
     try:
         _apply_cpu_affinity(job.cpu_affinity_cpu_ids)
-        clean_stale_fortran_builds(
+        clean_stale_native_builds(
             job.methods,
             getattr(job, "method_base_names", {}),
             getattr(job, "method_options", {}),

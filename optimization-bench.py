@@ -13,7 +13,6 @@ def _():
     import os
     import pandas as pd
     import plotly.graph_objects as go
-    import importlib.util
     from pathlib import Path
     from time import perf_counter
 
@@ -21,6 +20,10 @@ def _():
     benchmark_config = importlib.reload(benchmark_config)
     from src.benchmark import metrics as benchmark_metrics
     benchmark_metrics = importlib.reload(benchmark_metrics)
+    from src.build import report_assembly as build_report_assembly
+    build_report_assembly = importlib.reload(build_report_assembly)
+    from src.build import report_selector as build_report_selector
+    build_report_selector = importlib.reload(build_report_selector)
     from src.benchmark.config import (
         ExecutionConfig,
         MatrixConfig,
@@ -28,12 +31,18 @@ def _():
         SUPPORTED_AGGREGATION_MODES,
         SUPPORTED_DTYPES,
         build_benchmark_job,
+        build_compiled_cpp_method_name,
         build_compiled_fortran_method_name,
     )
     from src.benchmark.metrics import (
         compute_arithmetic_intensity_flops_per_byte,
         compute_vector_compute_efficiency_percent,
     )
+    format_assembly_report_dataframe = (
+        build_report_assembly.format_assembly_report_dataframe
+    )
+    native_option_slug = build_report_selector.native_option_slug
+    matching_vector_report_rows = build_report_selector.matching_vector_report_rows
     from src.benchmark.worker import benchmark_worker
     from src.methods.fortran_composer import selected_affinity_profile_for_cpu_ids
     from src.monitors.cpu_frequency import read_selected_cpu_frequency_summary
@@ -43,6 +52,7 @@ def _():
         discover_available_compilers,
     )
     from src.system.cpu import (
+        compute_theoretical_flops_per_cycle,
         compute_theoretical_flops_per_cycle_per_core,
         compute_theoretical_peak_summary,
         discover_cpu_cache_topology,
@@ -60,36 +70,26 @@ def _():
         "SUPPORTED_FORTRAN_COMPILERS",
         None,
     ) or getattr(benchmark_config, "SUPPORTED_FORTRAN_NAIVE_COMPILERS")
-    SUPPORTED_FORTRAN_CPU_TARGETS = getattr(
-        benchmark_config,
-        "SUPPORTED_FORTRAN_CPU_TARGETS",
-        None,
-    ) or getattr(benchmark_config, "SUPPORTED_FORTRAN_NAIVE_CPU_TARGETS")
-    SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS = getattr(
-        benchmark_config,
-        "SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS",
-        None,
-    ) or getattr(benchmark_config, "SUPPORTED_FORTRAN_NAIVE_OPTIMIZATION_LEVELS")
+    SUPPORTED_CPP_COMPILERS = benchmark_config.SUPPORTED_CPP_COMPILERS
+    SUPPORTED_NATIVE_CPU_TARGETS = benchmark_config.SUPPORTED_NATIVE_CPU_TARGETS
+    SUPPORTED_NATIVE_OPTIMIZATION_LEVELS = (
+        benchmark_config.SUPPORTED_NATIVE_OPTIMIZATION_LEVELS
+    )
     available_fortran_compilers = discover_available_compilers(
         SUPPORTED_FORTRAN_COMPILERS
     )
+    available_cpp_compilers = discover_available_compilers(SUPPORTED_CPP_COMPILERS)
     available_fortran_libraries = discover_available_libraries()
     available_openmp_runtimes = discover_available_openmp_runtimes()
 
     gfortran16_available = available_fortran_compilers.get("gfortran-16", False)
     ifx_version = detect_compiler_version("ifx")
+    icpx_version = detect_compiler_version("icpx")
 
-    fortran_build_helper_path = (
-        Path(__file__).resolve().parent / "src" / "methods" / "fortran" / "build.py"
-    )
-    fortran_build_spec = importlib.util.spec_from_file_location(
-        "optimization_bench_fortran_build",
-        fortran_build_helper_path,
-    )
-    fortran_build_module = importlib.util.module_from_spec(fortran_build_spec)
-    fortran_build_spec.loader.exec_module(fortran_build_module)
-    profile_vector_reports_fn = fortran_build_module._profile_vector_reports
-    subroutine_vector_reports_fn = fortran_build_module._subroutine_vector_reports
+    from src.build import fortran as fortran_build_module
+    fortran_build_module = importlib.reload(fortran_build_module)
+    from src.build import cpp as cpp_build_module
+    cpp_build_module = importlib.reload(cpp_build_module)
 
     def format_fortran_compiler_name(compiler):
         if compiler.startswith("gfortran-"):
@@ -100,6 +100,15 @@ def _():
             return f"ifx{ifx_version}"
         return compiler.replace("-", "")
 
+    def format_cpp_compiler_name(compiler):
+        if compiler.startswith("g++-"):
+            return compiler.replace("++-", "xx")
+        if compiler.startswith("clang++-"):
+            return compiler.replace("++-", "")
+        if compiler == "icpx" and icpx_version:
+            return f"icpx{icpx_version}"
+        return compiler.replace("++", "xx").replace("-", "")
+
     def format_method_display_name(method_name):
         for compiled_method in ("naive", "optimized", "experimental"):
             prefix = f"fortran_{compiled_method}["
@@ -107,18 +116,27 @@ def _():
                 option_text = method_name.removeprefix(prefix).removesuffix("]")
                 compiler = option_text.split(",", maxsplit=1)[0].strip()
                 return f"{format_fortran_compiler_name(compiler)}_{compiled_method}"
+        for compiled_method in ("naive", "optimized", "experimental"):
+            prefix = f"cpp_{compiled_method}["
+            if method_name.startswith(prefix) and method_name.endswith("]"):
+                option_text = method_name.removeprefix(prefix).removesuffix("]")
+                compiler = option_text.split(",", maxsplit=1)[0].strip()
+                return f"{format_cpp_compiler_name(compiler)}_cpp_{compiled_method}"
         return method_name
 
     return (
         SUPPORTED_DTYPES,
         SUPPORTED_AGGREGATION_MODES,
+        available_cpp_compilers,
         available_fortran_compilers,
         available_fortran_libraries,
         available_openmp_runtimes,
         benchmark_worker,
         build_benchmark_job,
+        build_compiled_cpp_method_name,
         build_compiled_fortran_method_name,
         compute_arithmetic_intensity_flops_per_byte,
+        compute_theoretical_flops_per_cycle,
         compute_theoretical_flops_per_cycle_per_core,
         compute_theoretical_peak_summary,
         compute_vector_compute_efficiency_percent,
@@ -126,27 +144,30 @@ def _():
         discover_cpu_topology,
         discover_gpus,
         discover_memory,
+        format_assembly_report_dataframe,
         format_method_display_name,
         format_cpu_id_list,
         go,
         gfortran16_available,
+        icpx_version,
         ifx_version,
         math,
         mo,
         mp,
+        matching_vector_report_rows,
+        native_option_slug,
         os,
         parse_cpu_affinity_spec,
         Path,
         pd,
         perf_counter,
-        profile_vector_reports_fn,
-        subroutine_vector_reports_fn,
         read_perf_status,
         read_selected_cpu_frequency_summary,
         selected_affinity_profile_for_cpu_ids,
         SUPPORTED_FORTRAN_COMPILERS,
-        SUPPORTED_FORTRAN_CPU_TARGETS,
-        SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS,
+        SUPPORTED_CPP_COMPILERS,
+        SUPPORTED_NATIVE_CPU_TARGETS,
+        SUPPORTED_NATIVE_OPTIMIZATION_LEVELS,
     )
 
 
@@ -681,6 +702,10 @@ def _(mo, monitoring_perf_status, monitoring_profile_selector, pd):
                 "generic perf stat counters: cycles, instructions, cache references, cache misses",
                 True,
             ),
+            (
+                "Intel cpu_core perf counters: uops, scoreboard stalls, store-buffer stalls, L1D/L2 miss stall cycles",
+                True,
+            ),
             ("derived perf metrics: IPC, cycles/FLOP, cache miss rate", True),
             (
                 "vectorization diagnostics: FLOPs/cycle, instructions/FLOP, SIMD efficiency estimate",
@@ -757,13 +782,14 @@ def _(mo):
 def _(
     SUPPORTED_AGGREGATION_MODES,
     SUPPORTED_DTYPES,
-    SUPPORTED_FORTRAN_COMPILERS,
-    SUPPORTED_FORTRAN_CPU_TARGETS,
-    SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS,
+    SUPPORTED_NATIVE_CPU_TARGETS,
+    SUPPORTED_NATIVE_OPTIMIZATION_LEVELS,
+    available_cpp_compilers,
     available_fortran_compilers,
     available_fortran_libraries,
     available_openmp_runtimes,
     gfortran16_available,
+    icpx_version,
     ifx_version,
     mo,
 ):
@@ -802,10 +828,23 @@ def _(
         )
         return checkbox, control
 
-    method_numpy = mo.ui.checkbox(value=True, label="NumPy OpenBLAS")
+    method_numpy = mo.ui.checkbox(value=False, label="NumPy OpenBLAS")
     method_numba_naive = mo.ui.checkbox(value=False, label="Numba naive")
     method_numba_optimized = mo.ui.checkbox(value=False, label="Numba optimized")
     _fortran_compiler_available = available_fortran_compilers.get
+    _cpp_compiler_available = available_cpp_compilers.get
+    method_cpp_naive = mo.ui.checkbox(
+        value=False,
+        label="Naive",
+    )
+    method_cpp_optimized = mo.ui.checkbox(
+        value=False,
+        label="Optimized",
+    )
+    method_cpp_experimental = mo.ui.checkbox(
+        value=False,
+        label="Experimental",
+    )
     (
         method_fortran_openblas,
         method_fortran_openblas_control,
@@ -858,7 +897,7 @@ def _(
         fortran_compiler_gfortran15,
         fortran_compiler_gfortran15_control,
     ) = availability_labeled_checkbox(
-        value=_fortran_compiler_available("gfortran-15", False),
+        value=False,
         label="gfortran-15",
         available=_fortran_compiler_available("gfortran-15", False),
     )
@@ -869,14 +908,6 @@ def _(
         value=False,
         label="gfortran-16",
         available=_fortran_compiler_available("gfortran-16", False),
-    )
-    (
-        fortran_compiler_flang21,
-        fortran_compiler_flang21_control,
-    ) = availability_labeled_checkbox(
-        value=False,
-        label="flang-21",
-        available=_fortran_compiler_available("flang-21", False),
     )
     (
         fortran_compiler_flang22,
@@ -895,27 +926,60 @@ def _(
         label=fortran_compiler_ifx_label,
         available=_fortran_compiler_available("ifx", False),
     )
-    fortran_optimization = mo.ui.radio(
-        options=list(SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS),
+    native_optimization = mo.ui.radio(
+        options=list(SUPPORTED_NATIVE_OPTIMIZATION_LEVELS),
         value="O3",
         label="optimization",
     )
-    fortran_cpu_target = mo.ui.radio(
-        options=list(SUPPORTED_FORTRAN_CPU_TARGETS),
+    native_cpu_target = mo.ui.radio(
+        options=list(SUPPORTED_NATIVE_CPU_TARGETS),
         value="native",
         label="CPU target",
     )
-    fortran_fast_math = mo.ui.checkbox(
+    native_fast_math = mo.ui.checkbox(
         value=False,
         label="Fast math",
     )
-    fortran_loop_unroll = mo.ui.checkbox(
+    native_loop_unroll = mo.ui.checkbox(
         value=False,
         label="loop unroll",
     )
-    fortran_debug = mo.ui.checkbox(
+    native_debug = mo.ui.checkbox(
         value=False,
         label="debug",
+    )
+    (
+        cpp_compiler_gxx15,
+        cpp_compiler_gxx15_control,
+    ) = availability_labeled_checkbox(
+        value=False,
+        label="g++-15",
+        available=_cpp_compiler_available("g++-15", False),
+    )
+    (
+        cpp_compiler_gxx16,
+        cpp_compiler_gxx16_control,
+    ) = availability_labeled_checkbox(
+        value=False,
+        label="g++-16",
+        available=_cpp_compiler_available("g++-16", False),
+    )
+    (
+        cpp_compiler_clang22,
+        cpp_compiler_clang22_control,
+    ) = availability_labeled_checkbox(
+        value=False,
+        label="clang++-22",
+        available=_cpp_compiler_available("clang++-22", False),
+    )
+    cpp_compiler_icpx_label = f"icpx {icpx_version}" if icpx_version else "icpx"
+    (
+        cpp_compiler_icpx,
+        cpp_compiler_icpx_control,
+    ) = availability_labeled_checkbox(
+        value=False,
+        label=cpp_compiler_icpx_label,
+        available=_cpp_compiler_available("icpx", False),
     )
     warmup_repeats = mo.ui.number(
         start=0,
@@ -968,13 +1032,19 @@ def _(
     benchmark_configuration_controls
     return (
         aggregation_mode,
+        cpp_compiler_clang22,
+        cpp_compiler_clang22_control,
+        cpp_compiler_gxx15,
+        cpp_compiler_gxx15_control,
+        cpp_compiler_gxx16,
+        cpp_compiler_gxx16_control,
+        cpp_compiler_icpx,
+        cpp_compiler_icpx_control,
         custom_warmup_dimensions,
         dim_K,
         dim_M,
         dim_N,
         dtype_name,
-        fortran_compiler_flang21,
-        fortran_compiler_flang21_control,
         fortran_compiler_flang22,
         fortran_compiler_flang22_control,
         fortran_compiler_gfortran15,
@@ -983,11 +1053,9 @@ def _(
         fortran_compiler_gfortran16_control,
         fortran_compiler_ifx,
         fortran_compiler_ifx_control,
-        fortran_cpu_target,
-        fortran_debug,
-        fortran_fast_math,
-        fortran_loop_unroll,
-        fortran_optimization,
+        method_cpp_naive,
+        method_cpp_optimized,
+        method_cpp_experimental,
         method_fortran_naive,
         method_fortran_optimized,
         method_fortran_experimental,
@@ -1000,6 +1068,11 @@ def _(
         method_numba_naive,
         method_numba_optimized,
         method_numpy,
+        native_cpu_target,
+        native_debug,
+        native_fast_math,
+        native_loop_unroll,
+        native_optimization,
         timed_repeats,
         warmup_dim_K,
         warmup_dim_M,
@@ -1021,17 +1094,18 @@ def _(custom_warmup_dimensions, mo, warmup_dim_K, warmup_dim_M, warmup_dim_N):
 
 @app.cell(hide_code=True)
 def _(
-    fortran_compiler_flang21_control,
+    cpp_compiler_clang22_control,
+    cpp_compiler_gxx15_control,
+    cpp_compiler_gxx16_control,
+    cpp_compiler_icpx_control,
     fortran_compiler_flang22_control,
     fortran_compiler_gfortran15_control,
     fortran_compiler_gfortran16_control,
     fortran_compiler_ifx_control,
-    fortran_cpu_target,
-    fortran_debug,
-    fortran_fast_math,
-    fortran_loop_unroll,
-    fortran_optimization,
     gfortran16_available,
+    method_cpp_naive,
+    method_cpp_optimized,
+    method_cpp_experimental,
     method_fortran_naive,
     method_fortran_optimized,
     method_fortran_experimental,
@@ -1042,7 +1116,48 @@ def _(
     method_numba_optimized,
     method_numpy,
     mo,
+    native_cpu_target,
+    native_debug,
+    native_fast_math,
+    native_loop_unroll,
+    native_optimization,
 ):
+    compiled_cpp_selected = (
+        method_cpp_naive.value
+        or method_cpp_optimized.value
+        or method_cpp_experimental.value
+    )
+    compiled_fortran_selected = (
+        method_fortran_naive.value
+        or method_fortran_optimized.value
+        or method_fortran_experimental.value
+    )
+    compiled_cpp_configuration_controls = (
+        mo.vstack(
+            [
+                mo.md("**C++ Compiler**"),
+                mo.hstack(
+                    [
+                        cpp_compiler_gxx15_control,
+                        cpp_compiler_gxx16_control,
+                        cpp_compiler_clang22_control,
+                        cpp_compiler_icpx_control,
+                    ],
+                    justify="start",
+                    align="center",
+                    gap=0.5,
+                    widths="equal",
+                ),
+                mo.md(
+                    "Fixed flags: `-std=c++20`, `-fPIC`, OpenMP "
+                    "(`-qopenmp` for icpx, `-fopenmp` otherwise), and "
+                    "compiler vector-report flags."
+                ),
+            ]
+        )
+        if compiled_cpp_selected
+        else mo.md("")
+    )
     compiled_fortran_configuration_controls = (
         mo.vstack(
             [
@@ -1051,7 +1166,6 @@ def _(
                     [
                         fortran_compiler_gfortran15_control,
                         fortran_compiler_gfortran16_control,
-                        fortran_compiler_flang21_control,
                         fortran_compiler_flang22_control,
                         fortran_compiler_ifx_control,
                     ],
@@ -1060,29 +1174,33 @@ def _(
                     gap=0.5,
                     widths="equal",
                 ),
-                mo.md("**Fortran Compiler Options**"),
                 mo.md(
                     "Fixed flags: `-fPIC`, OpenMP (`-qopenmp` for ifx, "
                     "`-fopenmp` otherwise), and compiler vector-report flags."
                 ),
+            ]
+        )
+        if compiled_fortran_selected
+        else mo.md("")
+    )
+    compiled_native_option_controls = (
+        mo.vstack(
+            [
+                mo.md("**Compiler Options**"),
                 mo.hstack([
-                    mo.hstack([fortran_optimization]),
-                    mo.hstack([fortran_cpu_target]),
+                    mo.hstack([native_optimization]),
+                    mo.hstack([native_cpu_target]),
                     mo.vstack(
                         [
-                            fortran_fast_math,
-                            fortran_loop_unroll,
-                            fortran_debug,
+                            native_fast_math,
+                            native_loop_unroll,
+                            native_debug,
                         ]
                     ),
                 ]),
             ]
         )
-        if (
-            method_fortran_naive.value
-            or method_fortran_optimized.value
-            or method_fortran_experimental.value
-        )
+        if compiled_cpp_selected or compiled_fortran_selected
         else mo.md("")
     )
     benchmark_method_controls = mo.vstack(
@@ -1099,7 +1217,7 @@ def _(
                 gap=0.5,
                 widths="equal",
             ),
-            mo.md("**Fortran Methods**"),
+            mo.md("**Math Libraries**"),
             mo.hstack(
                 [
                     method_fortran_openblas_control,
@@ -1125,6 +1243,20 @@ def _(
                 widths="equal",
             ),
             compiled_fortran_configuration_controls,
+            mo.md("**Compiled C++ Methods**"),
+            mo.hstack(
+                [
+                    method_cpp_naive,
+                    method_cpp_optimized,
+                    method_cpp_experimental,
+                ],
+                justify="start",
+                align="center",
+                gap=0.5,
+                widths="equal",
+            ),
+            compiled_cpp_configuration_controls,
+            compiled_native_option_controls,
         ]
     )
     benchmark_method_controls
@@ -1134,11 +1266,17 @@ def _(
 @app.cell(hide_code=True)
 def _(
     aggregation_mode,
+    available_cpp_compilers,
     available_fortran_compilers,
     available_fortran_libraries,
     available_openmp_runtimes,
     build_benchmark_job,
+    build_compiled_cpp_method_name,
     build_compiled_fortran_method_name,
+    cpp_compiler_clang22,
+    cpp_compiler_gxx15,
+    cpp_compiler_gxx16,
+    cpp_compiler_icpx,
     cpu_affinity_custom,
     cpu_affinity_preset,
     custom_warmup_dimensions,
@@ -1148,17 +1286,14 @@ def _(
     discovered_system,
     dtype_name,
     execution_target,
-    fortran_compiler_flang21,
     fortran_compiler_flang22,
     fortran_compiler_gfortran15,
     fortran_compiler_gfortran16,
     fortran_compiler_ifx,
-    fortran_cpu_target,
-    fortran_debug,
-    fortran_fast_math,
-    fortran_loop_unroll,
-    fortran_optimization,
     gfortran16_available,
+    method_cpp_naive,
+    method_cpp_optimized,
+    method_cpp_experimental,
     method_fortran_naive,
     method_fortran_optimized,
     method_fortran_experimental,
@@ -1169,6 +1304,11 @@ def _(
     method_numba_optimized,
     method_numpy,
     monitoring_profile,
+    native_cpu_target,
+    native_debug,
+    native_fast_math,
+    native_loop_unroll,
+    native_optimization,
     parse_cpu_affinity_spec,
     timed_repeats,
     warmup_dim_K,
@@ -1184,6 +1324,66 @@ def _(
         selected_methods.append("numba_naive")
     if method_numba_optimized.value:
         selected_methods.append("numba_optimized")
+    if (
+        method_cpp_naive.value
+        or method_cpp_optimized.value
+        or method_cpp_experimental.value
+    ):
+        _cpp_compiler_available = available_cpp_compilers.get
+        selected_cpp_compilers = []
+        if cpp_compiler_gxx15.value and _cpp_compiler_available("g++-15", False):
+            selected_cpp_compilers.append("g++-15")
+        if cpp_compiler_gxx16.value and _cpp_compiler_available("g++-16", False):
+            selected_cpp_compilers.append("g++-16")
+        if (
+            cpp_compiler_clang22.value
+            and _cpp_compiler_available("clang++-22", False)
+        ):
+            selected_cpp_compilers.append("clang++-22")
+        if cpp_compiler_icpx.value and _cpp_compiler_available("icpx", False):
+            selected_cpp_compilers.append("icpx")
+        if not selected_cpp_compilers:
+            selected_method_error = (
+                "Select at least one C++ compiler before enabling "
+                "a compiled C++ method."
+            )
+        for selected_cpp_compiler in selected_cpp_compilers:
+            if method_cpp_naive.value:
+                selected_methods.append(
+                    build_compiled_cpp_method_name(
+                        method="naive",
+                        compiler=selected_cpp_compiler,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
+                    )
+                )
+            if method_cpp_optimized.value:
+                selected_methods.append(
+                    build_compiled_cpp_method_name(
+                        method="optimized",
+                        compiler=selected_cpp_compiler,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
+                    )
+                )
+            if method_cpp_experimental.value:
+                selected_methods.append(
+                    build_compiled_cpp_method_name(
+                        method="experimental",
+                        compiler=selected_cpp_compiler,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
+                    )
+                )
     if (
         method_fortran_naive.value
         or method_fortran_optimized.value
@@ -1202,11 +1402,6 @@ def _(
         ):
             selected_fortran_compilers.append("gfortran-16")
         if (
-            fortran_compiler_flang21.value
-            and _fortran_compiler_available("flang-21", False)
-        ):
-            selected_fortran_compilers.append("flang-21")
-        if (
             fortran_compiler_flang22.value
             and _fortran_compiler_available("flang-22", False)
         ):
@@ -1224,11 +1419,11 @@ def _(
                     build_compiled_fortran_method_name(
                         method="naive",
                         compiler=selected_fortran_compiler,
-                        optimization=fortran_optimization.value,
-                        cpu_target=fortran_cpu_target.value,
-                        fast_math=fortran_fast_math.value,
-                        loop_unroll=fortran_loop_unroll.value,
-                        debug=fortran_debug.value,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
                     )
                 )
             if method_fortran_optimized.value:
@@ -1236,11 +1431,11 @@ def _(
                     build_compiled_fortran_method_name(
                         method="optimized",
                         compiler=selected_fortran_compiler,
-                        optimization=fortran_optimization.value,
-                        cpu_target=fortran_cpu_target.value,
-                        fast_math=fortran_fast_math.value,
-                        loop_unroll=fortran_loop_unroll.value,
-                        debug=fortran_debug.value,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
                     )
                 )
             if method_fortran_experimental.value:
@@ -1248,11 +1443,11 @@ def _(
                     build_compiled_fortran_method_name(
                         method="experimental",
                         compiler=selected_fortran_compiler,
-                        optimization=fortran_optimization.value,
-                        cpu_target=fortran_cpu_target.value,
-                        fast_math=fortran_fast_math.value,
-                        loop_unroll=fortran_loop_unroll.value,
-                        debug=fortran_debug.value,
+                        optimization=native_optimization.value,
+                        cpu_target=native_cpu_target.value,
+                        fast_math=native_fast_math.value,
+                        loop_unroll=native_loop_unroll.value,
+                        debug=native_debug.value,
                     )
                 )
     if (
@@ -1983,8 +2178,21 @@ def _(
                 "perf_stat_works": message["perf_stat_works"],
                 "perf_status": message["perf_status"],
                 "perf_counter_status": message["perf_counter_status"],
+                "cpu_core_perf_counter_status": message[
+                    "cpu_core_perf_counter_status"
+                ],
                 "cycles": message["cycles"],
                 "instructions": message["instructions"],
+                "uops_executed": message["uops_executed"],
+                "uops_issued": message["uops_issued"],
+                "resource_stalls_scoreboard": message[
+                    "resource_stalls_scoreboard"
+                ],
+                "resource_stalls_store_buffer": message[
+                    "resource_stalls_store_buffer"
+                ],
+                "stall_cycles_l1d_miss": message["stall_cycles_l1d_miss"],
+                "stall_cycles_l2_miss": message["stall_cycles_l2_miss"],
                 "cache_references": message["cache_references"],
                 "cache_misses": message["cache_misses"],
                 "l1d_loads": message["l1d_loads"],
@@ -1997,6 +2205,22 @@ def _(
                 "cycles_per_flop": message["cycles_per_flop"],
                 "flops_per_cycle": message["flops_per_cycle"],
                 "instructions_per_flop": message["instructions_per_flop"],
+                "uops_executed_per_cycle": message["uops_executed_per_cycle"],
+                "uops_issued_per_cycle": message["uops_issued_per_cycle"],
+                "uops_executed_per_flop": message["uops_executed_per_flop"],
+                "uops_issued_per_flop": message["uops_issued_per_flop"],
+                "scoreboard_stalls_per_cycle": message[
+                    "scoreboard_stalls_per_cycle"
+                ],
+                "store_buffer_stalls_per_cycle": message[
+                    "store_buffer_stalls_per_cycle"
+                ],
+                "l1d_miss_stall_cycles_per_cycle": message[
+                    "l1d_miss_stall_cycles_per_cycle"
+                ],
+                "l2_miss_stall_cycles_per_cycle": message[
+                    "l2_miss_stall_cycles_per_cycle"
+                ],
                 "cache_miss_rate": message["cache_miss_rate"],
                 "l1d_miss_rate": message["l1d_miss_rate"],
                 "llc_miss_rate": message["llc_miss_rate"],
@@ -2117,8 +2341,15 @@ def _(
                         "perf_stat_works": None,
                         "perf_status": None,
                         "perf_counter_status": None,
+                        "cpu_core_perf_counter_status": None,
                         "cycles": None,
                         "instructions": None,
+                        "uops_executed": None,
+                        "uops_issued": None,
+                        "resource_stalls_scoreboard": None,
+                        "resource_stalls_store_buffer": None,
+                        "stall_cycles_l1d_miss": None,
+                        "stall_cycles_l2_miss": None,
                         "cache_references": None,
                         "cache_misses": None,
                         "l1d_loads": None,
@@ -2131,6 +2362,14 @@ def _(
                         "cycles_per_flop": None,
                         "flops_per_cycle": None,
                         "instructions_per_flop": None,
+                        "uops_executed_per_cycle": None,
+                        "uops_issued_per_cycle": None,
+                        "uops_executed_per_flop": None,
+                        "uops_issued_per_flop": None,
+                        "scoreboard_stalls_per_cycle": None,
+                        "store_buffer_stalls_per_cycle": None,
+                        "l1d_miss_stall_cycles_per_cycle": None,
+                        "l2_miss_stall_cycles_per_cycle": None,
                         "cache_miss_rate": None,
                         "l1d_miss_rate": None,
                         "llc_miss_rate": None,
@@ -2554,7 +2793,7 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(
     compute_arithmetic_intensity_flops_per_byte,
-    compute_theoretical_flops_per_cycle_per_core,
+    compute_theoretical_flops_per_cycle,
     compute_vector_compute_efficiency_percent,
     discovered_system,
     get_active_job,
@@ -2584,6 +2823,28 @@ def _(
                 return results_active_job.dtype_name
             return None
 
+        def results_row_cpu_ids(row):
+            row_cpu_ids = row.get("cpu_affinity_cpu_ids")
+            if isinstance(row_cpu_ids, tuple):
+                return row_cpu_ids
+            if isinstance(row_cpu_ids, list):
+                return tuple(row_cpu_ids)
+            if results_active_job is not None:
+                return results_active_job.cpu_affinity_cpu_ids
+            return None
+
+        def results_row_cpu_thread_count(row, row_cpu_ids):
+            row_cpu_thread_count = row.get("cpu_thread_count")
+            if row_cpu_thread_count is not None and not pd.isna(
+                row_cpu_thread_count
+            ):
+                return int(row_cpu_thread_count)
+            if results_active_job is not None:
+                return results_active_job.cpu_thread_count
+            if row_cpu_ids is not None:
+                return len(row_cpu_ids)
+            return None
+
         results_vectorization_columns = [
             "theoretical_flops_per_cycle",
             "vector_compute_efficiency_percent",
@@ -2602,12 +2863,27 @@ def _(
                 results_vectorization_dtype = results_row_dtype(
                     results_vectorization_row
                 )
-                if results_vectorization_dtype is None:
+                results_vectorization_cpu_ids = results_row_cpu_ids(
+                    results_vectorization_row
+                )
+                results_vectorization_cpu_thread_count = (
+                    results_row_cpu_thread_count(
+                        results_vectorization_row,
+                        results_vectorization_cpu_ids,
+                    )
+                )
+                if (
+                    results_vectorization_dtype is None
+                    or results_vectorization_cpu_ids is None
+                    or results_vectorization_cpu_thread_count is None
+                ):
                     continue
                 results_theoretical_flops_per_cycle = (
-                    compute_theoretical_flops_per_cycle_per_core(
+                    compute_theoretical_flops_per_cycle(
                         discovered_system["cpu"],
                         results_vectorization_dtype,
+                        cpu_ids=results_vectorization_cpu_ids,
+                        cpu_thread_count=results_vectorization_cpu_thread_count,
                     )
                 )
                 results_vectorization_efficiency_percent = (
@@ -2708,6 +2984,12 @@ def _(
                 "perf_event_paranoid",
                 "cycles",
                 "instructions",
+                "uops_executed",
+                "uops_issued",
+                "resource_stalls_scoreboard",
+                "resource_stalls_store_buffer",
+                "stall_cycles_l1d_miss",
+                "stall_cycles_l2_miss",
                 "cache_references",
                 "cache_misses",
                 "l1d_loads",
@@ -2740,6 +3022,14 @@ def _(
                 "cycles_per_flop",
                 "flops_per_cycle",
                 "instructions_per_flop",
+                "uops_executed_per_cycle",
+                "uops_issued_per_cycle",
+                "uops_executed_per_flop",
+                "uops_issued_per_flop",
+                "scoreboard_stalls_per_cycle",
+                "store_buffer_stalls_per_cycle",
+                "l1d_miss_stall_cycles_per_cycle",
+                "l2_miss_stall_cycles_per_cycle",
                 "theoretical_flops_per_cycle",
                 "cache_miss_rate",
                 "l1d_miss_rate",
@@ -2947,6 +3237,38 @@ def _(
                         "instructions",
                         "ipc",
                         "cycles_per_flop",
+                    ],
+                )
+            )
+            results_sections.append(
+                results_table_markdown(
+                    "Uop Counters",
+                    diagnostic_results_df,
+                    results_metric_key_columns
+                    + [
+                        "uops_executed",
+                        "uops_issued",
+                        "uops_executed_per_cycle",
+                        "uops_issued_per_cycle",
+                        "uops_executed_per_flop",
+                        "uops_issued_per_flop",
+                    ],
+                )
+            )
+            results_sections.append(
+                results_table_markdown(
+                    "Stall Counters",
+                    diagnostic_results_df,
+                    results_metric_key_columns
+                    + [
+                        "resource_stalls_scoreboard",
+                        "resource_stalls_store_buffer",
+                        "scoreboard_stalls_per_cycle",
+                        "store_buffer_stalls_per_cycle",
+                        "stall_cycles_l1d_miss",
+                        "stall_cycles_l2_miss",
+                        "l1d_miss_stall_cycles_per_cycle",
+                        "l2_miss_stall_cycles_per_cycle",
                     ],
                 )
             )
@@ -3410,114 +3732,62 @@ def _(mo):
 
 @app.cell(hide_code=True)
 def _(
+    format_assembly_report_dataframe,
     format_method_display_name,
     get_results,
     get_running,
     job,
     job_error,
+    method_cpp_naive,
+    method_cpp_optimized,
+    method_cpp_experimental,
     method_fortran_experimental,
     method_fortran_naive,
     method_fortran_optimized,
     method_numba_naive,
     method_numba_optimized,
+    matching_vector_report_rows,
     mo,
+    native_option_slug,
     os,
-    Path,
     pd,
-    profile_vector_reports_fn,
-    subroutine_vector_reports_fn,
     selected_affinity_profile_for_cpu_ids,
 ):
     asm_report_path = "scripts/asm_output/summary.json"
+    cpp_report_path = ".build/cpp/vector_reports/summary.json"
+    cpp_asm_report_path = ".build/cpp/asm_reports/summary.json"
     fortran_report_path = ".build/fortran/vector_reports/summary.json"
     fortran_asm_report_path = ".build/fortran/asm_reports/summary.json"
     report_sections = []
     _report_refresh_token = (len(get_results()), get_running())
     show_numba_reports = method_numba_naive.value or method_numba_optimized.value
+    show_cpp_reports = (
+        method_cpp_naive.value
+        or method_cpp_optimized.value
+        or method_cpp_experimental.value
+    )
     show_fortran_reports = (
         method_fortran_naive.value
         or method_fortran_optimized.value
         or method_fortran_experimental.value
     )
 
-    if show_fortran_reports or show_numba_reports:
+    if show_fortran_reports or show_cpp_reports or show_numba_reports:
         report_sections.append(
             mo.md(
-                "`vfmadd` indicates fused multiply-add code generation; "
-                "gathers, stack references, loads, and address operations "
-                "describe the tight hot-loop quality. If no FMA exists, "
-                "those hot-window counts may be empty rather than evidence "
-                "of a clean loop."
+                "Region rows describe semantic compute areas, not only public "
+                "wrapper symbols. `parallel_body` covers compiler/OpenMP outlined "
+                "work, helper rows expose packers and cleanup paths, and "
+                "`effective_hot_loop` uses FMA windows or vector arithmetic fallback."
             )
         )
     else:
         report_sections.append(
             mo.md(
-                "Vectorization analysis is available for the compiled "
-                "Numba and Fortran kernels. Select at least one of them."
+                "Vectorization analysis is available for the compiled Numba, "
+                "Fortran, and C++ kernels. Select at least one of them."
             )
         )
-
-    def compiled_fortran_report_targets(current_job):
-        selected_reports = []
-        if current_job is None:
-            return selected_reports
-        for method_name in current_job.methods:
-            base_name = current_job.method_base_names.get(
-                method_name,
-                method_name,
-            )
-            if base_name not in {
-                "fortran_naive",
-                "fortran_optimized",
-                "fortran_experimental",
-            }:
-                continue
-            method_options = dict(current_job.method_options.get(method_name, ()))
-            compiler = method_options.get("compiler")
-            optimization = method_options.get("optimization", "O3").lower()
-            cpu_target = method_options.get("cpu_target", "portable").lower()
-            if compiler is None:
-                continue
-            option_slug_parts = [optimization, cpu_target]
-            if method_options.get("fast_math", "False").lower() == "true":
-                option_slug_parts.append("fastmath")
-            if method_options.get("loop_unroll", "False").lower() == "true":
-                option_slug_parts.append("unroll")
-            if method_options.get("debug", "False").lower() == "true":
-                option_slug_parts.append("debug")
-            method_kind = base_name.removeprefix("fortran_")
-            option_slug = "-".join(option_slug_parts)
-            build_name = f"{method_kind}-{compiler}-{option_slug}"
-            library_name = (
-                f"libgemm_{method_kind}_{compiler.replace('-', '_')}_"
-                f"{option_slug}.so"
-            )
-            fortran_profile = "n/a"
-            if method_kind in {"optimized", "experimental"}:
-                selected_affinity_profile = selected_affinity_profile_for_cpu_ids(
-                    current_job.cpu_affinity_cpu_ids
-                )
-                fortran_profile = {
-                    "p-nosmt_only": "p-nosmt",
-                    "p-smt_only": "p-smt",
-                    "e_only": "e",
-                    "p-nosmt_e_mixed": "p-nosmt_e_mixed",
-                    "p-smt_e_mixed": "p-smt_e_mixed",
-                }[selected_affinity_profile]
-            selected_reports.append(
-                {
-                    "method": method_name,
-                    "compact_name": format_method_display_name(method_name),
-                    "method_kind": method_kind,
-                    "fortran_profile": fortran_profile,
-                    "dtype": current_job.dtype_name,
-                    "build_name": build_name,
-                    "library_prefix": f".build/fortran/{build_name}/",
-                    "library_suffix": f"/{library_name}",
-                }
-            )
-        return selected_reports
 
     def selected_profile_for_job(current_job):
         selected_affinity_profile = selected_affinity_profile_for_cpu_ids(
@@ -3531,24 +3801,90 @@ def _(
             "p-smt_e_mixed": "p-smt_e_mixed",
         }[selected_affinity_profile]
 
+    def compiled_fortran_report_targets(current_job):
+        selected_reports = []
+        if current_job is None:
+            return selected_reports
+        for method_name in current_job.methods:
+            base_name = current_job.method_base_names.get(method_name, method_name)
+            if base_name not in {
+                "fortran_naive",
+                "fortran_optimized",
+                "fortran_experimental",
+            }:
+                continue
+            method_options = dict(current_job.method_options.get(method_name, ()))
+            compiler = method_options.get("compiler")
+            if compiler is None:
+                continue
+            method_kind = base_name.removeprefix("fortran_")
+            option_slug = native_option_slug(method_options)
+            build_name = f"{method_kind}-{compiler}-{option_slug}"
+            library_name = (
+                f"libgemm_{method_kind}_{compiler.replace('-', '_')}_{option_slug}.so"
+            )
+            selected_reports.append(
+                {
+                    "compact_name": format_method_display_name(method_name),
+                    "dtype": current_job.dtype_name,
+                    "profile": (
+                        selected_profile_for_job(current_job)
+                        if method_kind in {"optimized", "experimental"}
+                        else "n/a"
+                    ),
+                    "library_prefix": f".build/fortran/{build_name}/",
+                    "library_suffix": f"/{library_name}",
+                }
+            )
+        return selected_reports
+
+    def compiled_cpp_report_targets(current_job):
+        selected_reports = []
+        if current_job is None:
+            return selected_reports
+        for method_name in current_job.methods:
+            base_name = current_job.method_base_names.get(method_name, method_name)
+            if base_name not in {"cpp_naive", "cpp_optimized", "cpp_experimental"}:
+                continue
+            method_options = dict(current_job.method_options.get(method_name, ()))
+            compiler = method_options.get("compiler")
+            if compiler is None:
+                continue
+            method_kind = base_name.removeprefix("cpp_")
+            option_slug = native_option_slug(method_options)
+            build_name = f"{method_kind}-{compiler}-{option_slug}"
+            compiler_slug = compiler.replace("-", "_").replace("+", "x")
+            library_name = f"libgemm_cpp_{method_kind}_{compiler_slug}_{option_slug}.so"
+            selected_reports.append(
+                {
+                    "compact_name": format_method_display_name(method_name),
+                    "dtype": current_job.dtype_name,
+                    "profile": (
+                        selected_profile_for_job(current_job)
+                        if method_kind in {"optimized", "experimental"}
+                        else "n/a"
+                    ),
+                    "library_prefix": f".build/cpp/{build_name}/",
+                    "library_suffix": f"/{library_name}",
+                }
+            )
+        return selected_reports
+
     def selected_numba_report_targets(current_job):
         selected_reports = []
         if current_job is None:
             return selected_reports
-        dtype_suffix = {
-            "float32": "f32",
-            "float64": "f64",
-        }.get(current_job.dtype_name)
+        dtype_suffix = {"float32": "f32", "float64": "f64"}.get(current_job.dtype_name)
         if dtype_suffix is None:
             return selected_reports
-        numba_profile = selected_profile_for_job(current_job)
+        profile = selected_profile_for_job(current_job)
         optimized_kernel_suffix = {
             "p-nosmt": "p_nosmt",
             "p-smt": "p_nosmt",
             "e": "e_only",
             "p-nosmt_e_mixed": "mixed",
             "p-smt_e_mixed": "mixed",
-        }[numba_profile]
+        }[profile]
         optimized_microkernel = {
             ("float32", "p-nosmt"): "_microkernel_4x4_f32",
             ("float32", "p-smt"): "_microkernel_4x4_f32",
@@ -3567,124 +3903,159 @@ def _(
                     {
                         "compact_name": "numba_naive",
                         "dtype": current_job.dtype_name,
-                        "numba_profile": "n/a",
+                        "profile": "n/a",
+                        "region_role": "effective_hot_loop",
                         "name": f"_numba_naive_kernel_{dtype_suffix}",
                     }
                 )
             elif method_name == "numba_optimized":
-                for report_name in (
-                    f"_kernel_{dtype_suffix}_{optimized_kernel_suffix}",
-                    optimized_microkernel[(current_job.dtype_name, numba_profile)],
+                for region_role, report_name in (
+                    ("kernel", f"_kernel_{dtype_suffix}_{optimized_kernel_suffix}"),
+                    (
+                        "microkernel",
+                        optimized_microkernel[(current_job.dtype_name, profile)],
+                    ),
                 ):
                     selected_reports.append(
                         {
                             "compact_name": "numba_optimized",
                             "dtype": current_job.dtype_name,
-                            "numba_profile": numba_profile,
+                            "profile": profile,
+                            "region_role": region_role,
                             "name": report_name,
                         }
                     )
         return selected_reports
 
-    def report_path_mtime(report_row):
-        report_path = str(report_row.get("report_path", ""))
-        if not report_path or not os.path.exists(report_path):
-            return -1.0
-        return os.path.getmtime(report_path)
-
-    def matching_profile_report(report_row, selected_report):
-        profile_reports = profile_reports_for_row(report_row)
-        if not isinstance(profile_reports, list):
-            return None
-        for profile_report in profile_reports:
-            if not isinstance(profile_report, dict):
+    def selected_build_rows(report_path, selected_reports):
+        if not selected_reports:
+            return pd.DataFrame(), []
+        if not os.path.exists(report_path):
+            return pd.DataFrame(), ["No compiler diagnostics summary found. Run the benchmark to regenerate reports."]
+        report_df = pd.read_json(report_path)
+        selected_rows = []
+        messages = []
+        for selected_report in selected_reports:
+            matching_rows = matching_vector_report_rows(report_df, selected_report)
+            if not matching_rows:
+                messages.append(
+                    f"Report not available for `{selected_report['compact_name']}`. Run benchmark to create it.\n"
+                )
                 continue
-            if (
-                profile_report.get("dtype") == selected_report["dtype"]
-                and profile_report.get("fortran_profile")
-                == selected_report["fortran_profile"]
-            ):
-                return profile_report
-        return None
+            row = max(
+                matching_rows,
+                key=lambda candidate_row: os.path.getmtime(candidate_row["report_path"])
+                if os.path.exists(str(candidate_row.get("report_path", "")))
+                else -1,
+            )
+            row["compact_name"] = selected_report["compact_name"]
+            row["dtype"] = selected_report["dtype"]
+            row["profile"] = selected_report["profile"]
+            selected_rows.append(row)
+        return pd.DataFrame(selected_rows), messages
 
-    def fortran_source_paths_for_row(report_row):
-        source_paths = []
-        for source_text in str(report_row.get("source", "")).split(","):
-            normalized_source_text = source_text.strip()
-            if normalized_source_text:
-                source_paths.append(Path(normalized_source_text).resolve())
-        return tuple(source_paths)
+    def selected_region_rows(asm_report_path, build_df, selected_reports):
+        if not selected_reports:
+            return pd.DataFrame(), []
+        if build_df.empty:
+            return pd.DataFrame(), []
+        if not os.path.exists(asm_report_path):
+            return pd.DataFrame(), ["No region assembly summary found. Run the benchmark to regenerate reports."]
+        asm_df = pd.read_json(asm_report_path)
+        selected_rows = []
+        messages = []
+        for _, build_row in build_df.iterrows():
+            library_path = str(build_row.get("library_path", ""))
+            compact_name = str(build_row.get("compact_name", ""))
+            profile = str(build_row.get("profile", "n/a"))
+            dtype = build_row.get("dtype", "")
+            matching_rows = []
+            if "library_path" in asm_df:
+                for _, asm_row in asm_df.iterrows():
+                    if str(asm_row.get("library_path", "")) != library_path:
+                        continue
+                    if asm_row.get("dtype") != dtype:
+                        continue
+                    if str(asm_row.get("profile", "n/a")) != profile:
+                        continue
+                    matching_rows.append(asm_row.copy())
+            if not matching_rows:
+                messages.append(
+                    f"No region assembly rows are available for `{compact_name}`."
+                )
+                continue
+            for asm_row in matching_rows:
+                asm_row["compact_name"] = compact_name
+                selected_rows.append(asm_row)
+        return pd.DataFrame(selected_rows), messages
 
-    def report_text_for_row(report_row):
-        report_path = str(report_row.get("report_path", ""))
-        if not report_path or not os.path.exists(report_path):
-            return None
-        return Path(report_path).read_text(errors="replace")
-
-    def profile_reports_for_row(report_row):
-        profile_reports = report_row.get("profile_reports")
-        if isinstance(profile_reports, list):
-            return profile_reports
-        report_text = report_text_for_row(report_row)
-        if report_text is None:
-            return None
-        return profile_vector_reports_fn(
-            report_text,
-            fortran_source_paths_for_row(report_row),
-        )
-
-    def subroutine_reports_for_row(report_row):
-        subroutine_reports = report_row.get("subroutine_reports")
-        if isinstance(subroutine_reports, list):
-            return subroutine_reports
-        report_text = report_text_for_row(report_row)
-        if report_text is None:
-            return None
-        return subroutine_vector_reports_fn(
-            report_text,
-            fortran_source_paths_for_row(report_row),
-        )
-
-    def matching_fortran_report_rows(report_df, selected_report):
-        matching_rows = []
-        if "library_path" not in report_df:
-            return matching_rows
-        for _, report_row in report_df.iterrows():
-            library_path = str(report_row["library_path"])
-            if library_path.startswith(
-                selected_report["library_prefix"]
-            ) and library_path.endswith(selected_report["library_suffix"]):
-                matching_rows.append(report_row.copy())
-        return matching_rows
-
-    def best_fortran_report_row(report_rows):
-        return max(
-            report_rows,
-            key=lambda report_row: (
-                isinstance(profile_reports_for_row(report_row), list),
-                report_path_mtime(report_row),
+    def markdown_table(df, columns, formatter=None):
+        available_columns = [column for column in columns if column in df.columns]
+        if df.empty or not available_columns:
+            return ""
+        display_df = df[available_columns]
+        if formatter is not None:
+            display_df = formatter(df, available_columns)
+        right_aligned_columns = {
+            "vectorized_loop_count",
+            "missed_loop_count",
+            "vfmadd_count",
+            "vmul_count",
+            "vadd_count",
+            "gather_count",
+            "scatter_count",
+            "stack_ref_count",
+            "load_count",
+            "store_count",
+            "address_op_count",
+            "hot_window_vfmadd_count",
+            "hot_window_vmul_count",
+            "hot_window_vadd_count",
+            "hot_window_gather_count",
+            "hot_window_scatter_count",
+            "hot_window_stack_ref_count",
+            "hot_window_load_count",
+            "hot_window_store_count",
+            "hot_window_address_op_count",
+            "vector_register_width_bits",
+        }
+        return display_df.to_markdown(
+            index=False,
+            colalign=tuple(
+                "right" if column in right_aligned_columns else "left"
+                for column in display_df.columns
             ),
         )
 
-    selected_fortran_reports = (
-        compiled_fortran_report_targets(job) if job_error is None else []
-    )
-    selected_numba_reports = (
-        selected_numba_report_targets(job) if job_error is None else []
-    )
+    selected_fortran_reports = compiled_fortran_report_targets(job) if job_error is None else []
+    selected_cpp_reports = compiled_cpp_report_targets(job) if job_error is None else []
+    selected_numba_reports = selected_numba_report_targets(job) if job_error is None else []
+
     numba_source_paths = [
-        Path("src/methods/python/numba_naive.py"),
-        Path("src/methods/python/numba_optimized.py"),
-        Path("src/methods/python/numba_asm.py"),
+        "src/methods/python/numba_naive.py",
+        "src/methods/python/numba_optimized.py",
+        "src/methods/python/numba_asm.py",
     ]
     numba_asm_report_current = (
         os.path.exists(asm_report_path)
         and all(
-            not source_path.exists()
-            or source_path.stat().st_mtime <= os.path.getmtime(asm_report_path)
+            not os.path.exists(source_path)
+            or os.path.getmtime(source_path) <= os.path.getmtime(asm_report_path)
             for source_path in numba_source_paths
         )
     )
+
+    if show_numba_reports:
+        report_sections.append(
+            mo.md(
+                "\n\n".join(
+                    [
+                        "## Numba",
+                        "### Region Assembly Report"
+                    ]
+                )
+            )
+        )
 
     if show_numba_reports and numba_asm_report_current:
         asm_report_df = pd.read_json(asm_report_path)
@@ -3701,424 +4072,125 @@ def _(
                 row = matching_rows[0]
                 row["compact_name"] = selected_report["compact_name"]
                 row["dtype"] = selected_report["dtype"]
-                row["numba_profile"] = selected_report["numba_profile"]
+                row["profile"] = selected_report["profile"]
+                row["region_role"] = selected_report["region_role"]
             else:
                 row = pd.Series(
                     {
                         "compact_name": selected_report["compact_name"],
                         "dtype": selected_report["dtype"],
-                        "numba_profile": selected_report["numba_profile"],
+                        "profile": selected_report["profile"],
+                        "region_role": selected_report["region_role"],
                         "name": selected_report["name"],
-                        "vfmadd_count": pd.NA,
-                        "gather_count": pd.NA,
-                        "stack_ref_count": pd.NA,
-                        "hot_window_vfmadd_count": pd.NA,
-                        "hot_window_gather_count": pd.NA,
-                        "hot_window_stack_ref_count": pd.NA,
-                        "hot_window_load_count": pd.NA,
-                        "hot_window_address_op_count": pd.NA,
                         "asm_path": "not inspected yet",
                         "hot_loop_path": "",
                     }
                 )
             selected_asm_rows.append(row)
         asm_report_df = pd.DataFrame(selected_asm_rows)
-        asm_report_columns = [
-            "compact_name",
-            "dtype",
-            "numba_profile",
-            "name",
-            "vfmadd_count",
-            "gather_count",
-            "stack_ref_count",
-            "hot_window_vfmadd_count",
-            "hot_window_gather_count",
-            "hot_window_stack_ref_count",
-            "hot_window_load_count",
-            "hot_window_address_op_count",
-            "asm_path",
-            "hot_loop_path",
-        ]
-        asm_report_available_columns = [
-            column
-            for column in asm_report_columns
-            if column in asm_report_df.columns
-        ]
-        if selected_numba_reports:
-            numba_report_markdown = asm_report_df[
-                asm_report_available_columns
-            ].to_markdown(index=False)
-        elif job_error is not None:
-            numba_report_markdown = (
-                "No Numba assembly report is available because the current "
-                f"method configuration is invalid: `{job_error}`"
-            )
-        else:
-            numba_report_markdown = ""
+        numba_report_markdown = markdown_table(
+            asm_report_df,
+            [
+                "compact_name",
+                "profile",
+                "dtype",
+                "region_role",
+                "name",
+                "vfmadd_count",
+                "gather_count",
+                "stack_ref_count",
+                "hot_window_vfmadd_count",
+                "hot_window_gather_count",
+                "hot_window_stack_ref_count",
+                "hot_window_load_count",
+                "hot_window_address_op_count",
+                "asm_path",
+                "hot_loop_path",
+            ],
+        )
         report_sections.append(
-            mo.md(
-                "\n\n".join(
-                    [
-                        "## Numba",
-                        "### Assembly Report",
-                        numba_report_markdown,
-                    ]
-                )
-            )
+            mo.md( numba_report_markdown )
         )
     elif show_numba_reports:
         report_sections.append(
-            mo.md(
-                "\n\n".join(
-                    [
-                        "## Numba",
-                        "### Assembly Report",
-                        (
-                            "No current Numba assembly report available. "
-                            "Run the benchmark to generate it automatically."
-                        ),
-                    ]
-                )
-            )
+            mo.md( "No current Numba assembly report available. Run the benchmark to regenerate it." )
         )
 
-    if os.path.exists(fortran_report_path):
-        fortran_report_df = pd.read_json(fortran_report_path)
-    else:
-        fortran_report_df = pd.DataFrame()
-    fortran_report_summary_df = fortran_report_df.copy()
-
-    selected_report_rows = []
-    if selected_fortran_reports:
-        for selected_report in selected_fortran_reports:
-            matching_report_rows = matching_fortran_report_rows(
-                fortran_report_df,
-                selected_report,
-            )
-            if matching_report_rows:
-                row = best_fortran_report_row(matching_report_rows)
-                row["compact_name"] = selected_report["compact_name"]
-                row["fortran_profile"] = selected_report["fortran_profile"]
-                row["dtype"] = selected_report["dtype"]
-                if selected_report["method_kind"] in {"optimized", "experimental"}:
-                    profile_report = matching_profile_report(row, selected_report)
-                    if profile_report is None:
-                        row["profile_vectorized_loop_count"] = pd.NA
-                        row["profile_missed_loop_count"] = pd.NA
-                        row["profile_subroutines"] = ""
-                        row["report_path"] = "not compiled with profile reports yet"
-                    else:
-                        row["profile_vectorized_loop_count"] = profile_report[
-                            "profile_vectorized_loop_count"
-                        ]
-                        row["profile_missed_loop_count"] = profile_report[
-                            "profile_missed_loop_count"
-                        ]
-                        row["profile_subroutines"] = profile_report.get(
-                            "subroutines",
-                            "",
-                        )
-                else:
-                    row["profile_vectorized_loop_count"] = row.get(
-                        "vectorized_loop_count",
-                        pd.NA,
-                    )
-                    row["profile_missed_loop_count"] = row.get(
-                        "missed_loop_count",
-                        pd.NA,
-                    )
-                    row["profile_subroutines"] = ""
-            else:
-                row = pd.Series(
-                    {
-                        "compact_name": selected_report["compact_name"],
-                        "fortran_profile": selected_report["fortran_profile"],
-                        "dtype": selected_report["dtype"],
-                        "compiler_version": "",
-                        "compile_flags": "",
-                        "profile_vectorized_loop_count": pd.NA,
-                        "profile_missed_loop_count": pd.NA,
-                        "profile_subroutines": "",
-                        "report_path": "not compiled yet",
-                    }
-                )
-            selected_report_rows.append(row)
-        fortran_report_df = pd.DataFrame(selected_report_rows)
-    else:
-        fortran_report_df = pd.DataFrame()
-
-    fortran_report_columns = [
-        "compact_name",
-        "fortran_profile",
-        "compiler_version",
-        "compile_flags",
-        "profile_vectorized_loop_count",
-        "profile_missed_loop_count",
-        "report_path",
-        "dtype",
-    ]
-    fortran_report_available_columns = [
-        column
-        for column in fortran_report_columns
-        if column in fortran_report_df.columns
-    ]
-    if selected_fortran_reports:
-        fortran_report_markdown = fortran_report_df[
-            fortran_report_available_columns
-        ].to_markdown(index=False)
-    elif job_error is not None:
-        fortran_report_markdown = (
-            "No Fortran vectorization report is available because the current "
-            f"method configuration is invalid: `{job_error}`"
+    for language, show_reports, selected_reports, report_path, asm_path in (
+        ("C++", show_cpp_reports, selected_cpp_reports, cpp_report_path, cpp_asm_report_path),
+        ("Fortran", show_fortran_reports, selected_fortran_reports, fortran_report_path, fortran_asm_report_path),
+    ):
+        if not show_reports:
+            continue
+        build_df, build_messages = selected_build_rows(report_path, selected_reports)
+        region_df, region_messages = selected_region_rows(
+            asm_path,
+            build_df,
+            selected_reports,
         )
-    else:
-        fortran_report_markdown = ""
-
-    selected_subroutine_rows = []
-    if selected_fortran_reports:
-        for selected_report in selected_fortran_reports:
-            matching_report_rows = matching_fortran_report_rows(
-                fortran_report_summary_df,
-                selected_report,
-            )
-            if not matching_report_rows:
-                selected_subroutine_rows.append(
-                    pd.Series(
-                        {
-                            "compact_name": selected_report["compact_name"],
-                            "fortran_profile": selected_report["fortran_profile"],
-                            "dtype": selected_report["dtype"],
-                            "subroutine": "n/a",
-                            "subroutine_vectorized_loop_count": pd.NA,
-                            "subroutine_missed_loop_count": pd.NA,
-                            "report_path": "not compiled yet",
-                        }
-                    )
-                )
-                continue
-
-            report_row = max(
-                matching_report_rows,
-                key=lambda candidate_row: (
-                    isinstance(subroutine_reports_for_row(candidate_row), list),
-                    report_path_mtime(candidate_row),
-                ),
-            )
-            subroutine_reports = subroutine_reports_for_row(report_row)
-            if not isinstance(subroutine_reports, list):
-                selected_subroutine_rows.append(
-                    pd.Series(
-                        {
-                            "compact_name": selected_report["compact_name"],
-                            "fortran_profile": selected_report["fortran_profile"],
-                            "dtype": selected_report["dtype"],
-                            "subroutine": "n/a",
-                            "subroutine_vectorized_loop_count": pd.NA,
-                            "subroutine_missed_loop_count": pd.NA,
-                            "report_path": "not compiled with subroutine reports yet",
-                        }
-                    )
-                )
-                continue
-
-            for subroutine_report in subroutine_reports:
-                if not isinstance(subroutine_report, dict):
-                    continue
-                report_dtype = subroutine_report.get("dtype")
-                if report_dtype not in {selected_report["dtype"], "unknown"}:
-                    continue
-                report_profiles = {
-                    profile.strip()
-                    for profile in str(
-                        subroutine_report.get("fortran_profiles", "n/a")
-                    ).split(",")
-                    if profile.strip()
-                }
-                if (
-                    selected_report["fortran_profile"] != "n/a"
-                    and selected_report["fortran_profile"] not in report_profiles
-                ):
-                    continue
-                row = pd.Series(
-                    {
-                        "compact_name": selected_report["compact_name"],
-                        "fortran_profile": selected_report["fortran_profile"],
-                        "dtype": selected_report["dtype"],
-                        "subroutine": subroutine_report["subroutine"],
-                        "subroutine_vectorized_loop_count": subroutine_report[
-                            "subroutine_vectorized_loop_count"
-                        ],
-                        "subroutine_missed_loop_count": subroutine_report[
-                            "subroutine_missed_loop_count"
-                        ],
-                        "report_path": report_row.get("report_path", ""),
-                    }
-                )
-                selected_subroutine_rows.append(row)
-
-    fortran_subroutine_report_df = pd.DataFrame(selected_subroutine_rows)
-    fortran_subroutine_report_columns = [
-        "compact_name",
-        "fortran_profile",
-        "dtype",
-        "subroutine",
-        "subroutine_vectorized_loop_count",
-        "subroutine_missed_loop_count",
-        "report_path",
-    ]
-    fortran_subroutine_report_available_columns = [
-        column
-        for column in fortran_subroutine_report_columns
-        if column in fortran_subroutine_report_df.columns
-    ]
-    if selected_fortran_reports:
-        fortran_subroutine_report_markdown = (
-            fortran_subroutine_report_df[
-                fortran_subroutine_report_available_columns
-            ].to_markdown(index=False)
-            if not fortran_subroutine_report_df.empty
-            and fortran_subroutine_report_available_columns
-            else "No Fortran subroutine vectorization report found for the currently selected compiled Fortran methods."
+        region_markdown = markdown_table(
+            region_df,
+            [
+                "compact_name",
+                "profile",
+                "dtype",
+                "region_role",
+                "requested_symbol",
+                "resolved_symbols",
+                "resolution_kind",
+                "vectorized_loop_count",
+                "missed_loop_count",
+                "vector_widths",
+                "vfmadd_count",
+                "vmul_count",
+                "vadd_count",
+                "gather_count",
+                "scatter_count",
+                "stack_ref_count",
+                "hot_window_vfmadd_count",
+                "hot_window_vmul_count",
+                "hot_window_vadd_count",
+                "hot_window_gather_count",
+                "hot_window_stack_ref_count",
+                "hot_window_load_count",
+                "hot_window_address_op_count",
+                "asm_path",
+                "hot_loop_path",
+            ],
+            formatter=format_assembly_report_dataframe,
         )
-    elif job_error is not None:
-        fortran_subroutine_report_markdown = (
-            "No Fortran subroutine vectorization report is available because "
-            f"the current method configuration is invalid: `{job_error}`"
+        build_markdown = markdown_table(
+            build_df,
+            [
+                "compact_name",
+                "compiler_version",
+                "compile_flags",
+                "vectorized_loop_count",
+                "missed_loop_count",
+                "report_path",
+            ],
         )
-    else:
-        fortran_subroutine_report_markdown = ""
-
-    selected_fortran_asm_rows = []
-    fortran_asm_report_messages = []
-    if os.path.exists(fortran_asm_report_path):
-        fortran_asm_summary_df = pd.read_json(fortran_asm_report_path)
-    else:
-        fortran_asm_summary_df = pd.DataFrame()
-
-    if selected_fortran_reports:
-        for selected_report in selected_fortran_reports:
-            matching_report_rows = matching_fortran_report_rows(
-                fortran_report_summary_df,
-                selected_report,
-            )
-            if not matching_report_rows:
-                fortran_asm_report_messages.append(
-                    "No compiled Fortran build is available for "
-                    f"`{selected_report['compact_name']}`. Run the benchmark "
-                    "to build the method and generate assembly inspection."
-                )
-                continue
-
-            report_row = best_fortran_report_row(matching_report_rows)
-            selected_library_path = str(report_row.get("library_path", ""))
-            matching_asm_rows = []
-            if "library_path" in fortran_asm_summary_df:
-                for _, asm_row in fortran_asm_summary_df.iterrows():
-                    if str(asm_row.get("library_path", "")) != selected_library_path:
-                        continue
-                    if asm_row.get("dtype") != selected_report["dtype"]:
-                        continue
-                    if (
-                        str(asm_row.get("fortran_profile", "n/a"))
-                        != selected_report["fortran_profile"]
-                    ):
-                        continue
-                    matching_asm_rows.append(asm_row.copy())
-
-            if not matching_asm_rows:
-                fortran_asm_report_messages.append(
-                    "No assembly inspection report is available for the current "
-                    f"`{selected_report['compact_name']}` build. Run the "
-                    "benchmark to regenerate the build reports."
-                )
-                continue
-
-            for asm_row in matching_asm_rows:
-                asm_row["compact_name"] = selected_report["compact_name"]
-                asm_row["fortran_profile"] = selected_report["fortran_profile"]
-                asm_row["dtype"] = selected_report["dtype"]
-                if asm_row.get("symbol_level") == "run":
-                    asm_row["symbol_level"] = "kernel"
-                selected_fortran_asm_rows.append(asm_row)
-
-    fortran_asm_report_df = pd.DataFrame(selected_fortran_asm_rows)
-    fortran_asm_report_columns = [
-        "compact_name",
-        "fortran_profile",
-        "dtype",
-        "symbol_level",
-        "symbol",
-        "vfmadd_count",
-        "gather_count",
-        "stack_ref_count",
-        "hot_window_vfmadd_count",
-        "hot_window_gather_count",
-        "hot_window_stack_ref_count",
-        "hot_window_load_count",
-        "hot_window_address_op_count",
-        "asm_path",
-        "hot_loop_path",
-    ]
-    fortran_asm_report_available_columns = [
-        column
-        for column in fortran_asm_report_columns
-        if column in fortran_asm_report_df.columns
-    ]
-    if selected_fortran_reports:
-        fortran_asm_report_parts = []
-        if fortran_asm_report_messages:
-            fortran_asm_report_parts.append("\n".join(fortran_asm_report_messages))
-        if (
-            not fortran_asm_report_df.empty
-            and fortran_asm_report_available_columns
-        ):
-            fortran_asm_report_parts.append(
-                fortran_asm_report_df[
-                    fortran_asm_report_available_columns
-                ].to_markdown(index=False)
-            )
-        if fortran_asm_report_parts:
-            fortran_asm_report_markdown = "\n\n".join(fortran_asm_report_parts)
-        else:
-            fortran_asm_report_markdown = (
-                "No Fortran assembly report found for the currently selected "
-                "compiled Fortran methods."
-            )
-    elif job_error is not None:
-        fortran_asm_report_markdown = (
-            "No Fortran assembly report is available because the current "
-            f"method configuration is invalid: `{job_error}`"
-        )
-    else:
-        fortran_asm_report_markdown = ""
-
-    if show_fortran_reports:
+        messages = "\n".join([*build_messages, *region_messages])
         report_sections.append(
             mo.md(
                 "\n\n".join(
-                    [
-                        "## Fortran",
-                        "### Assembly Report",
-                        fortran_asm_report_markdown,
-                    ]
+                    part
+                    for part in (
+                        f"## {language}",
+                        "### Region Analysis Report",
+                        messages,
+                        region_markdown
+                    )
+                    if part
                 )
             )
         )
-        report_sections.append(mo.md("### Vectorization Report"))
+        report_sections.append(mo.md("### Compiler Diagnostics"))
         report_sections.append(
             mo.accordion(
                 {
-                    "Compiler Diagnostics": "\n\n".join(
-                        [
-                            (
-                                "The Fortran table is generated from compiler "
-                                "vectorization reports captured during "
-                                "shared-library builds."
-                            ),
-                            fortran_report_markdown,
-                            fortran_subroutine_report_markdown,
-                        ]
-                    )
+                    "Build Summary": build_markdown
+                    or "No compiler diagnostics found for the currently selected compiled methods."
                 }
             )
         )

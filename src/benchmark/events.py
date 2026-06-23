@@ -50,8 +50,15 @@ class MethodPerfMetrics:
     perf_stat_works: bool | None
     perf_status: str | None
     perf_counter_status: str | None
+    cpu_core_perf_counter_status: str | None
     cycles: int | None
     instructions: int | None
+    uops_executed: int | None
+    uops_issued: int | None
+    resource_stalls_scoreboard: int | None
+    resource_stalls_store_buffer: int | None
+    stall_cycles_l1d_miss: int | None
+    stall_cycles_l2_miss: int | None
     cache_references: int | None
     cache_misses: int | None
     l1d_loads: int | None
@@ -64,6 +71,14 @@ class MethodPerfMetrics:
     cycles_per_flop: float | None
     flops_per_cycle: float | None
     instructions_per_flop: float | None
+    uops_executed_per_cycle: float | None
+    uops_issued_per_cycle: float | None
+    uops_executed_per_flop: float | None
+    uops_issued_per_flop: float | None
+    scoreboard_stalls_per_cycle: float | None
+    store_buffer_stalls_per_cycle: float | None
+    l1d_miss_stall_cycles_per_cycle: float | None
+    l2_miss_stall_cycles_per_cycle: float | None
     cache_miss_rate: float | None
     l1d_miss_rate: float | None
     llc_miss_rate: float | None

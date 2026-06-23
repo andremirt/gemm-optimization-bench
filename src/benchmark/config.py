@@ -8,12 +8,37 @@ SUPPORTED_AGGREGATION_MODES = ("best", "mean", "median")
 SUPPORTED_FORTRAN_COMPILERS = (
     "gfortran-15",
     "gfortran-16",
-    "flang-21",
     "flang-22",
     "ifx",
 )
 SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS = ("O0", "O2", "O3")
 SUPPORTED_FORTRAN_CPU_TARGETS = ("none", "portable", "native")
+SUPPORTED_CPP_COMPILERS = (
+    "g++-15",
+    "g++-16",
+    "clang++-22",
+    "icpx",
+)
+SUPPORTED_CPP_OPTIMIZATION_LEVELS = ("O0", "O2", "O3")
+SUPPORTED_CPP_CPU_TARGETS = ("none", "portable", "native")
+SUPPORTED_NATIVE_OPTIMIZATION_LEVELS = SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS
+SUPPORTED_NATIVE_CPU_TARGETS = SUPPORTED_FORTRAN_CPU_TARGETS
+SUPPORTED_NATIVE_TOGGLES = ("fast-math", "loop-unroll", "debug")
+
+COMPILED_LANGUAGE_METADATA = {
+    "fortran": {
+        "display_name": "Fortran",
+        "prefix": "fortran",
+        "supported_methods": ("naive", "optimized", "experimental"),
+        "supported_compilers": SUPPORTED_FORTRAN_COMPILERS,
+    },
+    "cpp": {
+        "display_name": "C++",
+        "prefix": "cpp",
+        "supported_methods": ("naive", "optimized", "experimental"),
+        "supported_compilers": SUPPORTED_CPP_COMPILERS,
+    },
+}
 
 METHOD_VARIANTS = {
     "fortran_mkl_gnu_openmp": (
@@ -37,25 +62,78 @@ def build_compiled_fortran_method_name(
     debug: bool = False,
     method: str = "naive",
 ) -> str:
-    if method not in {"naive", "optimized", "experimental"}:
+    return build_compiled_method_name(
+        "fortran",
+        compiler=compiler,
+        optimization=optimization,
+        cpu_target=cpu_target,
+        fast_math=fast_math,
+        loop_unroll=loop_unroll,
+        debug=debug,
+        method=method,
+    )
+
+
+def build_compiled_cpp_method_name(
+    *,
+    compiler: str,
+    optimization: str,
+    cpu_target: str,
+    fast_math: bool,
+    loop_unroll: bool,
+    debug: bool = False,
+    method: str = "naive",
+) -> str:
+    return build_compiled_method_name(
+        "cpp",
+        compiler=compiler,
+        optimization=optimization,
+        cpu_target=cpu_target,
+        fast_math=fast_math,
+        loop_unroll=loop_unroll,
+        debug=debug,
+        method=method,
+    )
+
+
+def build_compiled_method_name(
+    language: str,
+    *,
+    compiler: str,
+    optimization: str,
+    cpu_target: str,
+    fast_math: bool,
+    loop_unroll: bool,
+    debug: bool = False,
+    method: str = "naive",
+) -> str:
+    metadata = _compiled_language_metadata(language)
+    display_name = metadata["display_name"]
+    prefix = metadata["prefix"]
+    supported_methods = metadata["supported_methods"]
+    if method not in supported_methods:
+        expected = ", ".join(f"`{value}`" for value in supported_methods)
         raise ValueError(
-            f"Unsupported compiled Fortran method `{method}`. "
-            "Expected `naive`, `optimized`, or `experimental`."
+            f"Unsupported compiled {display_name} method `{method}`. "
+            f"Expected one of {expected}."
         )
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "compiler",
         compiler,
-        SUPPORTED_FORTRAN_COMPILERS,
+        metadata["supported_compilers"],
     )
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "optimization",
         optimization,
-        SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS,
+        SUPPORTED_NATIVE_OPTIMIZATION_LEVELS,
     )
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "cpu target",
         cpu_target,
-        SUPPORTED_FORTRAN_CPU_TARGETS,
+        SUPPORTED_NATIVE_CPU_TARGETS,
     )
     tokens = [compiler, optimization, cpu_target]
     if fast_math:
@@ -64,7 +142,7 @@ def build_compiled_fortran_method_name(
         tokens.append("loop-unroll")
     if debug:
         tokens.append("debug")
-    return f"fortran_{method}[{','.join(tokens)}]"
+    return f"{prefix}_{method}[{','.join(tokens)}]"
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,9 +264,6 @@ def build_benchmark_job(
     if min(warmup_m, warmup_k, warmup_n) < 0:
         raise ValueError("Warmup dimensions must be 0 or positive.")
 
-    if not methods:
-        raise ValueError("Enable at least one multiply method before running.")
-
     method_names = tuple(methods)
     method_base_names = {}
     method_options = {}
@@ -228,53 +303,60 @@ def build_benchmark_job(
 def _method_variant(method_name: str) -> tuple[str, tuple[tuple[str, str], ...]]:
     if method_name in METHOD_VARIANTS:
         return METHOD_VARIANTS[method_name]
-    if method_name.startswith("fortran_naive[") and method_name.endswith("]"):
-        return _compiled_fortran_method_variant(method_name, "naive")
-    if method_name.startswith("fortran_optimized[") and method_name.endswith("]"):
-        return _compiled_fortran_method_variant(method_name, "optimized")
-    if method_name.startswith("fortran_experimental[") and method_name.endswith("]"):
-        return _compiled_fortran_method_variant(method_name, "experimental")
+    for language, metadata in COMPILED_LANGUAGE_METADATA.items():
+        prefix = metadata["prefix"]
+        for method in metadata["supported_methods"]:
+            if method_name.startswith(f"{prefix}_{method}[") and method_name.endswith(
+                "]"
+            ):
+                return _compiled_method_variant(method_name, language, method)
     return method_name, ()
 
 
-def _compiled_fortran_method_variant(
+def _compiled_method_variant(
     method_name: str,
+    language: str,
     method: str,
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
-    option_text = method_name.removeprefix(f"fortran_{method}[").removesuffix("]")
+    metadata = _compiled_language_metadata(language)
+    display_name = metadata["display_name"]
+    prefix = metadata["prefix"]
+    option_text = method_name.removeprefix(f"{prefix}_{method}[").removesuffix("]")
     tokens = tuple(token.strip() for token in option_text.split(",") if token.strip())
     if len(tokens) < 3:
         raise ValueError(
-            "compiled Fortran method labels must include compiler, optimization, "
+            f"compiled {display_name} method labels must include compiler, optimization, "
             "and CPU target options."
         )
     compiler, optimization, cpu_target, *option_tokens = tokens
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "compiler",
         compiler,
-        SUPPORTED_FORTRAN_COMPILERS,
+        metadata["supported_compilers"],
     )
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "optimization",
         optimization,
-        SUPPORTED_FORTRAN_OPTIMIZATION_LEVELS,
+        SUPPORTED_NATIVE_OPTIMIZATION_LEVELS,
     )
-    _validate_fortran_option(
+    _validate_compiled_option(
+        display_name,
         "cpu target",
         cpu_target,
-        SUPPORTED_FORTRAN_CPU_TARGETS,
+        SUPPORTED_NATIVE_CPU_TARGETS,
     )
-    supported_toggles = {"fast-math", "loop-unroll", "debug"}
     toggle_tokens = []
     unknown_options = []
     for option_token in option_tokens:
-        if option_token in supported_toggles:
+        if option_token in SUPPORTED_NATIVE_TOGGLES:
             toggle_tokens.append(option_token)
         else:
             unknown_options.append(option_token)
     if unknown_options:
         raise ValueError(
-            "Unsupported compiled Fortran option(s): "
+            f"Unsupported compiled {display_name} option(s): "
             + ", ".join(f"`{option}`" for option in sorted(unknown_options))
             + "."
         )
@@ -287,16 +369,24 @@ def _compiled_fortran_method_variant(
         ("loop_unroll", str("loop-unroll" in toggles)),
         ("debug", str("debug" in toggles)),
     )
-    return (f"fortran_{method}", options)
+    return (f"{prefix}_{method}", options)
 
 
-def _validate_fortran_option(
+def _compiled_language_metadata(language: str) -> dict[str, object]:
+    try:
+        return COMPILED_LANGUAGE_METADATA[language]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported compiled native language `{language}`.") from exc
+
+
+def _validate_compiled_option(
+    display_name: str,
     option_name: str,
     value: str,
     supported_values: tuple[str, ...],
 ) -> None:
     if value not in supported_values:
         raise ValueError(
-            f"Unsupported compiled Fortran {option_name} `{value}`. "
+            f"Unsupported compiled {display_name} {option_name} `{value}`. "
             f"Expected one of {supported_values}."
         )

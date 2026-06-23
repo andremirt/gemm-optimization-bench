@@ -41,6 +41,7 @@ RUN set -eux; \
         gcc-16 \
         g++-16 \
         gfortran-16 \
+        clang-22 \
         flang-22 \
         libomp-22-dev \
         ninja-build \
@@ -51,6 +52,7 @@ RUN set -eux; \
     perf --version || true; \
     gfortran-15 --version; \
     gfortran-16 --version; \
+    clang++-22 --version; \
     flang-22 --version
 
 FROM ubuntu-toolchain AS ubuntu
@@ -90,9 +92,11 @@ RUN set -eux; \
         > /etc/apt/sources.list.d/oneAPI.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
+        intel-oneapi-compiler-dpcpp-cpp \
         intel-fortran-compiler-2026.0 \
         intel-oneapi-mkl-core-devel-2026.0; \
     rm -rf /var/lib/apt/lists/*; \
+    icpx --version; \
     ifx --version; \
     test -d "${MKLROOT}"
 
@@ -228,6 +232,7 @@ RUN set -eux; \
         gcc \
         gcc-c++ \
         gcc-gfortran \
+        clang \
         flang \
         libomp-devel \
         ninja-build \
@@ -235,6 +240,7 @@ RUN set -eux; \
         openblas-openmp \
         openblas-devel \
         flexiblas-devel; \
+    ln -sf /usr/bin/clang++ /usr/local/bin/clang++-22; \
     ln -sf /usr/bin/gfortran /usr/local/bin/gfortran-16; \
     dnf clean all; \
     rm -rf /var/cache/dnf; \
@@ -242,6 +248,7 @@ RUN set -eux; \
     perf --version || true; \
     gfortran-15 --version; \
     gfortran-16 --version; \
+    clang++-22 --version; \
     flang-22 --version
 
 FROM fedora-toolchain AS fedora
@@ -284,10 +291,12 @@ RUN set -eux; \
         'gpgkey=https://yum.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB' \
         > /etc/yum.repos.d/oneAPI.repo; \
     dnf -y install \
+        intel-oneapi-compiler-dpcpp-cpp \
         intel-fortran-compiler-2026.0 \
         intel-oneapi-mkl-core-devel-2026.0; \
     dnf clean all; \
     rm -rf /var/cache/dnf; \
+    icpx --version; \
     ifx --version; \
     test -d "${MKLROOT}"
 

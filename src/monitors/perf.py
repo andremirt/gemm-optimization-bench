@@ -19,6 +19,15 @@ GENERIC_PERF_EVENTS = (
     "dTLB-load-misses",
 )
 
+CPU_CORE_DIAGNOSTIC_PERF_EVENTS = (
+    "cpu_core/uops_executed.thread/u",
+    "cpu_core/uops_issued.any/u",
+    "cpu_core/resource_stalls.scoreboard/u",
+    "cpu_core/resource_stalls.sb/u",
+    "cpu_core/cycle_activity.stalls_l1d_miss/u",
+    "cpu_core/cycle_activity.stalls_l2_miss/u",
+)
+
 MEMORY_BANDWIDTH_PERF_EVENTS = (
     "uncore_imc_free_running/data_read/",
     "uncore_imc_free_running/data_write/",
@@ -35,6 +44,15 @@ PERF_COUNTER_RESULT_KEYS = {
     "LLC-load-misses": "llc_load_misses",
     "dTLB-loads": "dtlb_loads",
     "dTLB-load-misses": "dtlb_load_misses",
+}
+
+CPU_CORE_PERF_COUNTER_RESULT_KEYS = {
+    "cpu_core/uops_executed.thread/u": "uops_executed",
+    "cpu_core/uops_issued.any/u": "uops_issued",
+    "cpu_core/resource_stalls.scoreboard/u": "resource_stalls_scoreboard",
+    "cpu_core/resource_stalls.sb/u": "resource_stalls_store_buffer",
+    "cpu_core/cycle_activity.stalls_l1d_miss/u": "stall_cycles_l1d_miss",
+    "cpu_core/cycle_activity.stalls_l2_miss/u": "stall_cycles_l2_miss",
 }
 
 
@@ -98,11 +116,11 @@ def read_perf_status(timeout_s: float = 5.0) -> dict[str, bool | int | str | Non
 
 def _normalize_perf_event_name(event_name: str) -> str | None:
     normalized_event_name = event_name.strip()
-    for generic_event_name in GENERIC_PERF_EVENTS:
-        if normalized_event_name == generic_event_name:
-            return generic_event_name
-        if normalized_event_name.endswith(f"/{generic_event_name}/"):
-            return generic_event_name
+    for perf_event_name in GENERIC_PERF_EVENTS + CPU_CORE_DIAGNOSTIC_PERF_EVENTS:
+        if normalized_event_name == perf_event_name:
+            return perf_event_name
+        if normalized_event_name.endswith(f"/{perf_event_name}/"):
+            return perf_event_name
     return None
 
 
@@ -224,6 +242,39 @@ def start_perf_stat_for_pid(
     return process
 
 
+def start_cpu_core_perf_stat_for_pid(
+    pid: int,
+    events: tuple[str, ...] = CPU_CORE_DIAGNOSTIC_PERF_EVENTS,
+    startup_delay_s: float = 0.05,
+) -> subprocess.Popen | None:
+    perf_path = shutil.which("perf")
+    if perf_path is None:
+        return None
+
+    try:
+        process = subprocess.Popen(
+            [
+                perf_path,
+                "stat",
+                "-x,",
+                "-e",
+                ",".join(events),
+                "-p",
+                str(pid),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError:
+        return None
+
+    time.sleep(startup_delay_s)
+    if process.poll() is not None:
+        return process
+    return process
+
+
 def start_memory_bandwidth_perf_stat(
     events: tuple[str, ...] = MEMORY_BANDWIDTH_PERF_EVENTS,
     startup_delay_s: float = 0.05,
@@ -285,6 +336,41 @@ def stop_perf_stat(
             for event_name, result_key in PERF_COUNTER_RESULT_KEYS.items()
         },
         "perf_counter_status": status_line,
+    }
+
+
+def stop_cpu_core_perf_stat(
+    process: subprocess.Popen | None,
+    timeout_s: float = 5.0,
+) -> dict[str, int | str | None]:
+    if process is None:
+        return {
+            "cpu_core_perf_counter_status": "cpu_core perf stat was not started"
+        }
+
+    if process.poll() is None:
+        process.send_signal(signal.SIGINT)
+
+    try:
+        _stdout_text, stderr_text = process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        _stdout_text, stderr_text = process.communicate()
+        return {
+            "cpu_core_perf_counter_status": "cpu_core perf stat timed out while stopping",
+        }
+
+    counters = parse_perf_stat_csv(stderr_text)
+    status_line = "ok" if counters else "no cpu_core perf counters parsed"
+    if not counters and stderr_text.strip():
+        status_line = stderr_text.strip().splitlines()[0]
+
+    return {
+        **{
+            result_key: counters.get(event_name)
+            for event_name, result_key in CPU_CORE_PERF_COUNTER_RESULT_KEYS.items()
+        },
+        "cpu_core_perf_counter_status": status_line,
     }
 
 

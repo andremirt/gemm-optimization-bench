@@ -1,6 +1,30 @@
 module gemm_experimental_wrappers
     use, intrinsic :: iso_c_binding, only: c_float, c_double, c_int
     implicit none
+
+    ! FP64 IFX register-topology candidate catalog.
+    !
+    ! The p-nosmt Fortran experimental path is tuned in two stages:
+    ! first isolate register topology with scripts/tune_fortran_register_topology.py,
+    ! then tune MC/KC/NC with scripts/tune_fortran_cache_blocks.py after a
+    ! register winner is wired into gemm_experimental_f64_p_nosmt.
+    !
+    ! Candidate families investigated for FP64 packed compact tiles are
+    ! generated as isolated register-topology microbenchmarks with explicit
+    ! 4-wide FP64 lane groups, matching the source shape that IFX compiles well
+    ! for the optimized 4x8_u2 kernel:
+    !   4x4, 6x4, 8x4, 10x4, 12x4,
+    !   4x8, 6x8, 4x12, and 8x8 as a u1 stress candidate.
+    ! Scalar K-loop unroll variants u1/u2/u3 are measured where register
+    ! pressure allows. Existing run_f64_4x8, run_f64_8x4, and
+    ! run_f64_4x8_bgroup4 remain documented comparison paths.
+    !
+    ! The UI-exposed p-nosmt path must not be changed directly from isolated
+    ! timing alone; finalists require large full-GEMM validation first.
+    !
+    ! Current IFX f64 p-nosmt measured path:
+    !   register topology: 4x8_u1
+    !   block constants:   MC=256, KC=256, NC=128
 contains
     subroutine gemm_experimental_f32_p_nosmt(m, k, n, a, b, c) bind(C, name="gemm_experimental_f32_p_nosmt")
         integer(c_int), value, intent(in) :: m, k, n
@@ -41,7 +65,7 @@ contains
         integer(c_int), value, intent(in) :: m, k, n
         real(c_double), intent(in) :: a(*), b(*)
         real(c_double), intent(inout) :: c(*)
-        call run_f64_4x8_bgroup4(m, k, n, a, b, c, 256_c_int, 256_c_int, 128_c_int)
+        call run_f64_4x8_u1(m, k, n, a, b, c, 256_c_int, 256_c_int, 128_c_int)
     end subroutine gemm_experimental_f64_p_nosmt
 
     subroutine gemm_experimental_f64_p_smt(m, k, n, a, b, c) bind(C, name="gemm_experimental_f64_p_smt")
@@ -359,6 +383,78 @@ contains
             deallocate(b_slab, b_offsets, b_j_starts, b_n_lens)
         end do
     end subroutine run_f64_4x8
+
+    subroutine run_f64_4x8_u1(m, k, n, a, b, c, mc, kc, nc)
+        integer(c_int), intent(in) :: m, k, n, mc, kc, nc
+        real(c_double), intent(in) :: a(*), b(*)
+        real(c_double), intent(inout) :: c(*)
+        real(c_double), allocatable :: a_pack(:), b_slab(:)
+        integer(c_int), allocatable :: b_offsets(:), b_j_starts(:), b_n_lens(:)
+        integer(c_int) :: ii, kk, jj, i_len, k_len, n_len
+        integer(c_int) :: i_rel, j_rel, i_tile, j_tile
+        integer(c_int) :: j_panel, j_panel_count, b_offset, next_b_offset
+
+        j_panel_count = (n + nc - 1) / nc
+
+        do kk = 1, k, kc
+            k_len = min(kc, k - kk + 1)
+            allocate(b_slab(k_len * n))
+            allocate(b_offsets(j_panel_count), b_j_starts(j_panel_count), &
+                b_n_lens(j_panel_count))
+
+            next_b_offset = 1
+            do j_panel = 1, j_panel_count
+                jj = 1 + (j_panel - 1) * nc
+                n_len = min(nc, n - jj + 1)
+                b_offsets(j_panel) = next_b_offset
+                b_j_starts(j_panel) = jj
+                b_n_lens(j_panel) = n_len
+                next_b_offset = next_b_offset + k_len * n_len
+            end do
+
+            !$omp parallel private(a_pack, ii, jj, i_len, n_len, i_rel, j_rel, &
+            !$omp& i_tile, j_tile, j_panel, b_offset)
+            !$omp do schedule(static)
+            do j_panel = 1, j_panel_count
+                jj = b_j_starts(j_panel)
+                n_len = b_n_lens(j_panel)
+                b_offset = b_offsets(j_panel)
+                call pack_b_f64(k, n, kk, jj, k_len, n_len, b, b_slab(b_offset))
+            end do
+            !$omp end do
+
+            allocate(a_pack(mc * kc))
+            !$omp do schedule(static)
+            do ii = 1, m, mc
+                i_len = min(mc, m - ii + 1)
+                call pack_a_f64_4(m, k, ii, kk, i_len, k_len, a, a_pack)
+                do j_panel = 1, j_panel_count
+                    jj = b_j_starts(j_panel)
+                    n_len = b_n_lens(j_panel)
+                    b_offset = b_offsets(j_panel)
+                    do i_rel = 1, i_len, 4
+                        i_tile = min(4_c_int, i_len - i_rel + 1)
+                        do j_rel = 1, n_len, 8
+                            j_tile = min(8_c_int, n_len - j_rel + 1)
+                            if (i_tile == 4 .and. j_tile == 8) then
+                                call micro_f64_4x8_u1(k_len, n, n_len, ii, jj, &
+                                    i_rel, j_rel, a_pack, b_slab(b_offset), c)
+                            else
+                                call scalar_tile_f64_4(k_len, n, n_len, ii, jj, &
+                                    i_rel, j_rel, i_tile, j_tile, a_pack, &
+                                    b_slab(b_offset), c)
+                            end if
+                        end do
+                    end do
+                end do
+            end do
+            !$omp end do
+            deallocate(a_pack)
+            !$omp end parallel
+
+            deallocate(b_slab, b_offsets, b_j_starts, b_n_lens)
+        end do
+    end subroutine run_f64_4x8_u1
 
     subroutine run_f64_4x8_bgroup4(m, k, n, a, b, c, mc, kc, nc)
         integer(c_int), intent(in) :: m, k, n, mc, kc, nc
@@ -713,6 +809,61 @@ contains
         c(c_base6:c_base6 + 3) = c6
         c(c_base7:c_base7 + 3) = c7
     end subroutine micro_f64_8x4
+
+    subroutine micro_f64_4x8_u1(k_len, n, n_len, ii, jj, i_rel, j_rel, a_pack, b_pack, c)
+        integer(c_int), intent(in) :: k_len, n, n_len, ii, jj, i_rel, j_rel
+        real(c_double), intent(in) :: a_pack(*), b_pack(*)
+        real(c_double), intent(inout) :: c(*)
+        integer(c_int) :: p_rel, a_base, b_base
+        integer(c_int) :: c_base0, c_base1, c_base2, c_base3
+        real(c_double) :: c0_lo(4), c0_hi(4), c1_lo(4), c1_hi(4)
+        real(c_double) :: c2_lo(4), c2_hi(4), c3_lo(4), c3_hi(4)
+        real(c_double) :: b_lo(4), b_hi(4)
+        real(c_double) :: a0, a1, a2, a3
+
+        c_base0 = (ii + i_rel - 2) * n + jj + j_rel - 1
+        c_base1 = (ii + i_rel - 1) * n + jj + j_rel - 1
+        c_base2 = (ii + i_rel) * n + jj + j_rel - 1
+        c_base3 = (ii + i_rel + 1) * n + jj + j_rel - 1
+        c0_lo = c(c_base0:c_base0 + 3)
+        c0_hi = c(c_base0 + 4:c_base0 + 7)
+        c1_lo = c(c_base1:c_base1 + 3)
+        c1_hi = c(c_base1 + 4:c_base1 + 7)
+        c2_lo = c(c_base2:c_base2 + 3)
+        c2_hi = c(c_base2 + 4:c_base2 + 7)
+        c3_lo = c(c_base3:c_base3 + 3)
+        c3_hi = c(c_base3 + 4:c_base3 + 7)
+
+        ! Keep K scalar so two contiguous FP64 vectors cover eight output columns.
+        !DIR$ NOVECTOR
+        do p_rel = 1, k_len
+            a_base = ((i_rel - 1) / 4) * 4 * k_len + (p_rel - 1) * 4 + 1
+            b_base = (p_rel - 1) * n_len + j_rel
+            a0 = a_pack(a_base)
+            a1 = a_pack(a_base + 1)
+            a2 = a_pack(a_base + 2)
+            a3 = a_pack(a_base + 3)
+            b_lo = b_pack(b_base:b_base + 3)
+            b_hi = b_pack(b_base + 4:b_base + 7)
+            c0_lo = c0_lo + a0 * b_lo
+            c0_hi = c0_hi + a0 * b_hi
+            c1_lo = c1_lo + a1 * b_lo
+            c1_hi = c1_hi + a1 * b_hi
+            c2_lo = c2_lo + a2 * b_lo
+            c2_hi = c2_hi + a2 * b_hi
+            c3_lo = c3_lo + a3 * b_lo
+            c3_hi = c3_hi + a3 * b_hi
+        end do
+
+        c(c_base0:c_base0 + 3) = c0_lo
+        c(c_base0 + 4:c_base0 + 7) = c0_hi
+        c(c_base1:c_base1 + 3) = c1_lo
+        c(c_base1 + 4:c_base1 + 7) = c1_hi
+        c(c_base2:c_base2 + 3) = c2_lo
+        c(c_base2 + 4:c_base2 + 7) = c2_hi
+        c(c_base3:c_base3 + 3) = c3_lo
+        c(c_base3 + 4:c_base3 + 7) = c3_hi
+    end subroutine micro_f64_4x8_u1
 
     subroutine micro_f64_4x8(k_len, n, n_len, ii, jj, i_rel, j_rel, a_pack, b_pack, c)
         integer(c_int), intent(in) :: k_len, n, n_len, ii, jj, i_rel, j_rel

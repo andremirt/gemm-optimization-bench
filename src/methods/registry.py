@@ -4,6 +4,14 @@ from typing import Callable
 
 import numpy as np
 
+from src.methods.cpp_composer import (
+    prepare_cpp_experimental,
+    prepare_cpp_naive,
+    prepare_cpp_optimized,
+    run_cpp_experimental,
+    run_cpp_naive,
+    run_cpp_optimized,
+)
 from src.methods.fortran_composer import (
     fortran_mkl_runtime_env,
     fortran_runtime_env,
@@ -86,6 +94,18 @@ METHODS = {
     "fortran_experimental": MethodSpec(
         run=run_fortran_experimental,
         prepare=prepare_fortran_experimental,
+    ),
+    "cpp_naive": MethodSpec(
+        run=run_cpp_naive,
+        prepare=prepare_cpp_naive,
+    ),
+    "cpp_optimized": MethodSpec(
+        run=run_cpp_optimized,
+        prepare=prepare_cpp_optimized,
+    ),
+    "cpp_experimental": MethodSpec(
+        run=run_cpp_experimental,
+        prepare=prepare_cpp_experimental,
     ),
 }
 

@@ -1,12 +1,8 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
 scripts/asm_output/
 .build/
+
+# Python-generated files
+__pycache__/
 
 # Virtual environments
 .venv

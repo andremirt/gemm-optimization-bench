@@ -9,7 +9,7 @@ A Dockerized marimo notebook for profiling **GEMM (General Matrix Multiplication
   - Numba JIT with naive/optimized custom kernels
   - Fortran with OpenBLAS/IntelMKL
   - Fortran with naive/optimized custom kernels with compiler support for gfortran, flang and ifx
-  - *C++ support to be added*
+  - C++ with naive/optimized custom kernels with compiler support for gcc, clang and icx
 - *GPU support to be added*
 - Kubernetes deployment support
 

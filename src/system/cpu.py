@@ -86,6 +86,28 @@ def compute_theoretical_flops_per_cycle_per_core(
     return _flops_per_cycle_per_core(cpu_info["register_info"], dtype_name)
 
 
+def compute_theoretical_flops_per_cycle(
+    cpu_info: dict,
+    dtype_name: str,
+    cpu_ids: tuple[int, ...] | None = None,
+    cpu_thread_count: int | None = None,
+) -> float:
+    selected_cores = _select_active_physical_cores(
+        cpu_info,
+        cpu_ids,
+        cpu_thread_count,
+        "base_mhz",
+    )
+    return sum(
+        _flops_per_cycle_per_core_kind(
+            cpu_info["register_info"],
+            dtype_name,
+            core_entry["core_kind"],
+        )
+        for core_entry in selected_cores
+    )
+
+
 def count_selected_physical_cores(
     cpu_info: dict,
     cpu_ids: tuple[int, ...] | None = None,
@@ -100,34 +122,33 @@ def compute_theoretical_peak_gflops(
     cpu_thread_count: int | None = None,
     clock_mode: str = "base",
 ) -> float:
-    register_info = cpu_info["register_info"]
-    flops_per_cycle_per_core = _flops_per_cycle_per_core(register_info, dtype_name)
-
     if clock_mode == "base":
         selected_cores = _select_active_physical_cores(
             cpu_info, cpu_ids, cpu_thread_count, "base_mhz"
         )
-        frequency_sum_ghz = sum(
-            (core_entry["base_mhz"] or 0.0) / 1000.0 for core_entry in selected_cores
-        )
+        clock_field = "base_mhz"
     elif clock_mode == "max_turbo":
         selected_cores = _select_active_physical_cores(
             cpu_info, cpu_ids, 1, "max_mhz"
         )
-        frequency_sum_ghz = sum(
-            (core_entry["max_mhz"] or 0.0) / 1000.0 for core_entry in selected_cores
-        )
+        clock_field = "max_mhz"
     elif clock_mode == "all_turbo":
         selected_cores = _select_active_physical_cores(
             cpu_info, cpu_ids, cpu_thread_count, "max_mhz"
         )
-        frequency_sum_ghz = sum(
-            (core_entry["max_mhz"] or 0.0) / 1000.0 for core_entry in selected_cores
-        )
+        clock_field = "max_mhz"
     else:
         raise ValueError(f"Unsupported clock mode `{clock_mode}`.")
 
-    return frequency_sum_ghz * flops_per_cycle_per_core
+    return sum(
+        ((core_entry[clock_field] or 0.0) / 1000.0)
+        * _flops_per_cycle_per_core_kind(
+            cpu_info["register_info"],
+            dtype_name,
+            core_entry["core_kind"],
+        )
+        for core_entry in selected_cores
+    )
 
 
 def compute_theoretical_peak_summary(
@@ -507,6 +528,14 @@ def _read_cpu_cache_entry(cache_dir: Path) -> dict | None:
 
 
 def _flops_per_cycle_per_core(register_info: dict, dtype_name: str) -> int:
+    return _flops_per_cycle_per_core_kind(register_info, dtype_name, None)
+
+
+def _flops_per_cycle_per_core_kind(
+    register_info: dict,
+    dtype_name: str,
+    core_kind: str | None,
+) -> int:
     if dtype_name not in {"float32", "float64"}:
         raise ValueError(f"Unsupported dtype `{dtype_name}` for peak estimate.")
 
@@ -514,10 +543,9 @@ def _flops_per_cycle_per_core(register_info: dict, dtype_name: str) -> int:
     widest_simd_bits = register_info["widest_simd_bits"]
     simd_lanes = max(1, widest_simd_bits // element_bits)
 
-    # Assumption requested by the notebook:
-    # base clock, AVX2/FMA throughput model, dual vector/FMA issue when AVX2+FMA
-    # are available on the CPU.
     if register_info["simd_isa"] == "AVX2" and register_info["fma_supported"]:
+        if core_kind == "E":
+            return simd_lanes * 2
         return simd_lanes * 2 * 2
     elif register_info["fma_supported"]:
         return simd_lanes * 2
