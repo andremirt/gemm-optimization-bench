@@ -77,7 +77,7 @@ def read_perf_status(timeout_s: float = 5.0) -> dict[str, bool | int | str | Non
 
     try:
         completed = subprocess.run(
-            [perf_path, "stat", "true"],
+            [perf_path, "stat", "-e", "cycles", "--", "true"],
             check=False,
             capture_output=True,
             text=True,
@@ -90,22 +90,22 @@ def read_perf_status(timeout_s: float = 5.0) -> dict[str, bool | int | str | Non
             "perf_available": True,
             "perf_event_paranoid": perf_event_paranoid,
             "perf_stat_works": False,
-            "perf_status": "perf stat true timed out",
+            "perf_status": "perf stat cycles probe timed out",
         }
     except OSError as exc:
         return {
             "perf_available": True,
             "perf_event_paranoid": perf_event_paranoid,
             "perf_stat_works": False,
-            "perf_status": f"perf stat true failed: {exc}",
+            "perf_status": f"perf stat cycles probe failed: {exc}",
         }
 
     if completed.returncode == 0:
         perf_status = "ok"
         perf_stat_works = True
     else:
-        perf_status = (completed.stderr or completed.stdout).strip().splitlines()
-        perf_status = perf_status[0] if perf_status else "perf stat true failed"
+        status_lines = (completed.stderr or completed.stdout).strip().splitlines()
+        perf_status = status_lines[0] if status_lines else "perf stat cycles probe failed"
         perf_stat_works = False
 
     return {
