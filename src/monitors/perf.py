@@ -81,6 +81,8 @@ def read_perf_status(timeout_s: float = 5.0) -> dict[str, bool | int | str | Non
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
@@ -232,6 +234,8 @@ def start_perf_stat_for_pid(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError:
         return None
@@ -265,6 +269,8 @@ def start_cpu_core_perf_stat_for_pid(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError:
         return None
@@ -296,6 +302,8 @@ def start_memory_bandwidth_perf_stat(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except OSError:
         return None
