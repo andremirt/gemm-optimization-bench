@@ -93,8 +93,8 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         intel-oneapi-compiler-dpcpp-cpp \
-        intel-fortran-compiler-2026.0 \
-        intel-oneapi-mkl-core-devel-2026.0; \
+        intel-oneapi-compiler-fortran \
+        intel-oneapi-mkl-core-devel; \
     rm -rf /var/lib/apt/lists/*; \
     icpx --version; \
     ifx --version; \
@@ -292,8 +292,8 @@ RUN set -eux; \
         > /etc/yum.repos.d/oneAPI.repo; \
     dnf -y install \
         intel-oneapi-compiler-dpcpp-cpp \
-        intel-fortran-compiler-2026.0 \
-        intel-oneapi-mkl-core-devel-2026.0; \
+        intel-oneapi-compiler-fortran \
+        intel-oneapi-mkl-core-devel; \
     dnf clean all; \
     rm -rf /var/cache/dnf; \
     icpx --version; \
